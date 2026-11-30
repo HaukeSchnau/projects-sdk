@@ -18,11 +18,11 @@
     "prepublishOnly": "tsrs -p tsconfig.json"
   },
   "devDependencies": {
-    "@effect/platform-node": "4.0.5",
+    "@effect/platform-node": "4.1.7",
     "@schnau/tsconfig": "^0.1.1",
     "@types/node": "^24.0.0",
-    "alchemy": "2.0.0-beta.83",
-    "effect": "4.0.5",
+    "alchemy": "2.0.0-beta.87",
+    "effect": "4.1.7",
     "tsrs": "7.1.0-beta.tsrs4"
   },
   "peerDependencies": {
