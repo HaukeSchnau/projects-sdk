@@ -445,6 +445,7 @@ let
     fi
 
     if [ ${lib.escapeShellArg cfg.delivery.mode} = cache ] && [ -z "$requested_store_path" ]; then
+      rm -f "$deferred_file"
       echo "app-deployment/${name}: no promoted cache Release is waiting"
       exit 0
     elif [ -n "$requested_revision" ]; then
@@ -575,6 +576,7 @@ let
             rm -f "$requested_release_file"
           fi
         fi
+        rm -f "$deferred_file"
         echo "app-deployment/${name}: already active at $resolved_revision"
         exit 0
       fi
@@ -658,6 +660,7 @@ let
           fi
         fi
         sync_gcroots
+        rm -f "$deferred_file"
         echo "app-deployment/${name}: revision $resolved_revision already produces the active output"
         exit 0
       fi
@@ -686,21 +689,36 @@ let
               fi
               continue
             fi
+            deadline="$(jq -c --arg task "$task" '.preDeployTasks[$task].deferDeadlineSec // null' "$candidate_release_plan")"
             task_succeeded=true
             task_output="$(${supervisor.runPreDeployTask} "$task" "$timeout")" || task_succeeded=false
             if [ -n "$task_output" ]; then
               printf '%s\n' "$task_output"
             fi
             if [ "$task_succeeded" = false ]; then
+              previous_deferral=null
+              if [ -s "$deferred_file" ]; then
+                previous_deferral="$(jq -cn 'input' "$deferred_file")" || previous_deferral=null
+              fi
+              deferral="$(
+                jq -c \
+                  --arg revision "$resolved_revision" \
+                  --arg task "$task" \
+                  --rawfile output <(printf '%s' "''${task_output:0:4096}") \
+                  --argjson now "$(date +%s)" \
+                  --argjson deadline "$deadline" \
+                  -f ${./deferral.jq} <<<"$previous_deferral"
+              )"
+              if jq -e '.deadlineReached' <<<"$deferral" >/dev/null; then
+                echo "app-deployment/${name}: pre-deploy task $task deferred since $(jq -r '.since' <<<"$deferral"), deadline of $deadline s reached, activating anyway"
+                continue
+              fi
               # What the task printed is why the release waits: the status endpoint reports it
               # while this revision is still the pending one. It can name the user's work, so only
               # root reads it.
               if ! (
                 umask 077
-                printf '%s' "''${task_output:0:4096}" \
-                  | jq -Rs --arg revision "$resolved_revision" --arg task "$task" \
-                    '{schemaVersion: 1, revision: $revision, task: $task, output: .}' \
-                  > "$deferred_file.next"
+                jq 'del(.deadlineReached)' <<<"$deferral" > "$deferred_file.next"
               ) || ! mv -f "$deferred_file.next" "$deferred_file"; then
                 echo "app-deployment/${name}: could not record why the release waits" >&2
               fi

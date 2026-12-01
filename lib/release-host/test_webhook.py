@@ -107,12 +107,15 @@ class WebhookTests(unittest.TestCase):
 
     def test_status_says_why_the_pending_release_waits(self):
         self.deploy()
-        deferred = {"schemaVersion": 1, "revision": "abcdef1", "task": "wait-for-idle", "output": "busy with 1 thread"}
+        deferred = {"schemaVersion": 1, "revision": "abcdef1", "task": "wait-for-idle", "output": "busy with 1 thread", "since": "2026-11-30T14:02:00Z"}
         (STATE / "shop" / "deferred.json").write_text(json.dumps(deferred))
         status, body = self.request("GET", "/status/shop")
         self.assertEqual(status, 200)
         self.assertEqual(body["pending"], "abcdef1")
-        self.assertEqual({key: body["deferred"][key] for key in ("task", "output")}, {"task": "wait-for-idle", "output": "busy with 1 thread"})
+        self.assertEqual(
+            {key: body["deferred"][key] for key in ("task", "output", "since")},
+            {"task": "wait-for-idle", "output": "busy with 1 thread", "since": "2026-11-30T14:02:00Z"},
+        )
         # Once another release is pending, the record is about one that no longer waits.
         self.deploy(revision="1234567")
         self.assertIsNone(self.request("GET", "/status/shop")[1]["deferred"])

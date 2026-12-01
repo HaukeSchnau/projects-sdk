@@ -101,7 +101,8 @@ def app_status(app):
 
 
 def deferred_status(state_dir, pending):
-    """Why the pending release waits: the output of the pre-deploy task that deferred it last."""
+    """Why the pending release waits: the output of the pre-deploy task that deferred it last, and
+    since when a release has waited."""
     path = os.path.join(state_dir, "deferred.json")
     try:
         with open(path, "r", encoding="utf-8") as handle:
@@ -112,7 +113,12 @@ def deferred_status(state_dir, pending):
     # A record for another revision is about a release that landed or was replaced.
     if not isinstance(deferred, dict) or pending is None or deferred.get("revision") != pending:
         return None
-    return {"task": deferred.get("task"), "output": deferred.get("output"), "checkedAt": checked_at}
+    return {
+        "task": deferred.get("task"),
+        "output": deferred.get("output"),
+        "since": deferred.get("since"),
+        "checkedAt": checked_at,
+    }
 
 
 class Handler(BaseHTTPRequestHandler):

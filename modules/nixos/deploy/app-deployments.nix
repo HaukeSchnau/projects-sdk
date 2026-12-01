@@ -918,7 +918,8 @@ let
       print(f"  pending promotion: {short(value['pendingRevision'])}")
       deferred = value.get("deferred")
       if deferred:
-        print(f"  deferred by {deferred.get('task')}:")
+        since = f" since {deferred['since']}" if deferred.get("since") else ""
+        print(f"  deferred by {deferred.get('task')}{since}:")
         for line in (deferred.get("output") or "").splitlines():
           print(f"    {line}")
       service = value.get("service")

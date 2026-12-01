@@ -59,6 +59,8 @@ object {
         ]
       );
       timeoutSec = nullable types.ints.positive;
+      # With failureMode "defer": activate anyway once the release has waited this long.
+      deferDeadlineSec = nullable types.ints.positive;
     }
   );
   maintenanceJobs = named (
