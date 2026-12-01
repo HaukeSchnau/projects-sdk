@@ -43,6 +43,8 @@ type releaseDescriptor struct {
 			FailureMode string   `json:"failureMode"`
 			Secrets     []string `json:"secrets"`
 			TimeoutSec  int64    `json:"timeoutSec"`
+			// Omitted when unset, so plans of releases without a deadline don't change.
+			DeferDeadlineSec *int64 `json:"deferDeadlineSec,omitempty"`
 		} `json:"preDeployTasks"`
 	} `json:"release"`
 }

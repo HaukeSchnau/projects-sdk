@@ -299,6 +299,7 @@ let
       ingress.streamCloseDelaySec = 300;
       preDeployTasks.migrate = {
         failureMode = "defer";
+        deferDeadlineSec = 86400;
         secrets = [ "betterAuthSecret" ];
         timeoutSec = 120;
       };
@@ -692,6 +693,29 @@ in
         touch $out
       '';
 
+  # A deferred release keeps the time its deferral started across newer releases, and activates
+  # once its task's deadline has passed.
+  release-host-deferral =
+    pkgs.runCommand "release-host-deferral" { nativeBuildInputs = [ pkgs.jq ]; }
+      ''
+        deferral() {
+          jq -c --arg revision "$1" --arg task wait-for-idle --arg output busy \
+            --argjson now "$2" --argjson deadline "$3" -f ${../../../lib/release-host/deferral.jq}
+        }
+        first="$(deferral aaa 1000 86400 <<<null)"
+        jq -e '.revision == "aaa" and .output == "busy" and .since == "1970-01-01T00:16:40Z" and (.deadlineReached | not)' <<<"$first" >/dev/null
+        newer="$(deferral bbb 87399 86400 <<<"$first")"
+        jq -e '.revision == "bbb" and .since == "1970-01-01T00:16:40Z" and (.deadlineReached | not)' <<<"$newer" >/dev/null
+        jq -e '.since == "1970-01-01T00:16:40Z" and .deadlineReached' <<<"$(deferral bbb 87400 86400 <<<"$newer")" >/dev/null
+        jq -e '.deadlineReached | not' <<<"$(deferral bbb 999999999 null <<<"$newer")" >/dev/null
+        # A record without a readable time, such as one written before the deadline existed, starts the
+        # clock now.
+        for previous in '{"revision": "aaa", "task": "wait-for-idle", "output": "busy"}' '{"since": "yesterday"}' '[]'; do
+          jq -e '.since == "1970-01-02T00:00:00Z" and (.deadlineReached | not)' <<<"$(deferral aaa 86400 60 <<<"$previous")" >/dev/null
+        done
+        touch $out
+      '';
+
   app-deployments-contract = pkgs.runCommand "app-deployments-contract" { } ''
     ${pkgs.bash}/bin/bash -n ${serviceUpdateScript}
     ${pkgs.bash}/bin/bash -n ${staticUpdateScript}
@@ -758,6 +782,7 @@ in
     test '${toString (builtins.elemAt normalizedProjectDescriptor.release.ingress.redirects 0).status}' = 307
     test '${toString pairedProjectDescriptor.release.ingress.streamCloseDelaySec}' = 300
     test '${pairedProjectDescriptor.release.preDeployTasks.migrate.failureMode}' = defer
+    test '${toString pairedProjectDescriptor.release.preDeployTasks.migrate.deferDeadlineSec}' = 86400
     test '${normalizedProjectDescriptor.release.ociAuxiliaries.database.ports.postgres.protocol}' = tcp
     test '${toString normalizedDevelopmentHealthDescriptor.development.endpoints.web.health.intervalSec}' = 1
     test '${toString normalizedDevelopmentHealthDescriptor.development.endpoints.web.health.requestTimeoutSec}' = 15
@@ -804,6 +829,12 @@ in
       else
         "rejected"
     }' = accepted
+    test '${
+      if definitionSucceeds { project.release.preDeployTasks.migrate.deferDeadlineSec = 60; } then
+        "accepted"
+      else
+        "rejected"
+    }' = rejected
     test '${
       if definitionSucceeds { project.name = lib.mkForce "Bad Project"; } then "accepted" else "rejected"
     }' = rejected
@@ -903,6 +934,8 @@ in
     grep -Fq -- '--property=NoNewPrivileges=true' ${pairedProjectUpdateScript}
     grep -Fq '.preDeployOrder[]' ${pairedProjectUpdateScript}
     grep -Fq '.preDeployTasks[$task].failureMode' ${pairedProjectUpdateScript}
+    grep -Fq '.preDeployTasks[$task].deferDeadlineSec // null' ${pairedProjectUpdateScript}
+    grep -Fq -- '-deferral.jq <<<"$previous_deferral"' ${pairedProjectUpdateScript}
     grep -Fq '|| systemctl is-active --quiet app-deployment-demo-project.service; then' ${pairedProjectUpdateScript}
     grep -Fq 'systemd-run' ${projectReleaseCommand}
     grep -Fq '.commands[$command].secrets[]' ${projectReleaseCommand}
@@ -961,6 +994,8 @@ in
       and .releasePlan.preDeployTasks.migrate.action == "migrate"
       and .releasePlan.preDeployTasks.migrate.timeoutSec == 120
       and .releasePlan.preDeployTasks.migrate.failureMode == "defer"
+      and .releasePlan.preDeployTasks.migrate.deferDeadlineSec == 86400
+      and (.releasePlan.preDeployTasks.warmup | has("deferDeadlineSec") | not)
       and .releasePlan.preDeployTasks.warmup.action == "warm-cache"
     ' health.json >/dev/null
     compatibility ${changedActionsCandidate} > actions.json

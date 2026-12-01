@@ -162,6 +162,17 @@ What the deferring task printed is kept in `deferred.json` as the reason the
 Release waits, which `GET /status/<app>` and `project-release-status` report
 while that Release is still the pending one.
 
+A deferring task can set `deferDeadlineSec` so that it can't hold Releases
+back indefinitely. `deferred.json` also records `since`, when the host first
+deferred a pending Release. A newer pending Release keeps that time, so a
+stream of merges can't push the deadline out. Once `since` is older than the
+deadline, the updater logs `pre-deploy task <task> deferred since <time>,
+deadline of <seconds> s reached, activating anyway` and continues as if the
+task had succeeded. The record is removed once the tasks let a Release
+through, even if its activation or health check then fails, and when no
+Release waits any more. The next deferral starts the clock again, so a broken
+Release doesn't restart a busy service on every retry.
+
 Descriptor v3 service Releases may declare interactive commands. The module
 installs the root-only `project-release-command <project> <command>
 [arguments...]` adapter. It resolves the command from the active Release plan,
@@ -279,7 +290,8 @@ The webhook's API is the same on both:
 
 - `GET /health` answers `{"ok": true, "apps": [...], "system": "<Nix system>"}` without a token.
 - `GET /status/<app>` reports the active, previous and pending revisions, and with `deferred`
-  the pre-deploy task that last deferred the pending one and what it printed.
+  the pre-deploy task that last deferred the pending one, what it printed, and `since` when
+  Releases have waited.
 - `POST /preflight/<app>` with `{"descriptor": ...}` answers 200 for a compatible descriptor and
   409 for an incompatible one.
 - `POST /deploy/<app>` with `{"revision", "storePath", "source", "fence"}` queues the release

@@ -62,8 +62,8 @@ Other release settings: `backend` (`service` or `static`), `action` (service
 action name, default `web`), `activationExecutable`, `stateDirectories`,
 `health`, `ingress` (compression, body limits, headers, redirects, cache
 rules), `ociAuxiliaries` (digest-pinned containers), `preDeployTasks` with
-`dependsOn`, `failureMode` and `timeoutSec`, and `commands` for
-`project prod <command>`.
+`dependsOn`, `failureMode`, `timeoutSec` and `deferDeadlineSec` (deferring
+tasks only), and `commands` for `project prod <command>`.
 
 ## flake.nix
 

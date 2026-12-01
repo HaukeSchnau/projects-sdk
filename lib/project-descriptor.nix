@@ -363,6 +363,9 @@ let
           failureMode = task.failureMode or "fail";
           timeoutSec = task.timeoutSec or 900;
         }
+        // lib.optionalAttrs ((task.deferDeadlineSec or null) != null) {
+          inherit (task) deferDeadlineSec;
+        }
       ) (value.preDeployTasks or { });
       ociAuxiliaries = lib.mapAttrs (_: auxiliary: {
         inherit (auxiliary) image;
@@ -428,6 +431,16 @@ let
         builtins.attrValues preDeployTasks
       )) "preDeployTask dependencies must reference declared tasks")
       (check (graphTraversal preDeployTasks).valid "preDeployTask dependency graph must be acyclic")
+      (check (lib.all
+        (
+          task:
+          !(task ? deferDeadlineSec)
+          || (
+            task.failureMode == "defer" && builtins.isInt task.deferDeadlineSec && task.deferDeadlineSec > 0
+          )
+        )
+        (builtins.attrValues preDeployTasks)
+      ) "deferDeadlineSec needs failureMode \"defer\" and a positive number of seconds")
     ] normalized;
 
   bindingFields = {
