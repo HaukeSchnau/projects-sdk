@@ -344,7 +344,8 @@ A job's schedule is a systemd `calendar` or an `interval`, with an optional `ran
 
 Applying a placement writes, under `/var/lib/app-deployments/<project>/placement`, the policy,
 secret bindings and runtime base the update script then prefers over the compiled ones, and the
-hostname health probes send. It decrypts the bound keys with the host's age key into
+hostname health probes send. It decrypts the bound keys with the host's key (sops-nix's
+`sops.age.sshKeyFile` when set, else `sops.age.keyFile`, and no other key sops would find) into
 `/run/app-deployments/<project>/credentials` and loads them through drop-ins in
 `/run/systemd/system`, which also set the memory limits and replace the schedules of its job
 timers; a rescheduled timer restarts. Its route goes to

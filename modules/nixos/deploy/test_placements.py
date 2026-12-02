@@ -346,5 +346,25 @@ class ScheduleTests(unittest.TestCase):
         self.assertFalse(self.dropin("sync").exists())
 
 
+class SopsEnvironmentTests(unittest.TestCase):
+    """sops decrypts with the host's key alone: its SSH host key when sops-nix has one, else its age key."""
+
+    stray = {"SOPS_AGE_KEY": "x", "SOPS_AGE_KEY_FILE": "/home/u/keys.txt", "SOPS_AGE_KEY_CMD": "x",
+             "XDG_CONFIG_HOME": "/home/u/.config", "GNUPGHOME": "/home/u/.gnupg", "HOME": "/home/u", "PATH": "/bin"}
+
+    def environment(self, ssh, age):
+        with mock.patch.dict(os.environ, self.stray, clear=True), \
+                mock.patch.multiple(placements, SOPS_SSH_KEY_FILE=ssh, SOPS_KEY_FILE=age):
+            return placements.sops_environment()
+
+    def test_the_ssh_host_key(self):
+        self.assertEqual(self.environment("/etc/ssh/ssh_host_ed25519_key", ""), {
+            "PATH": "/bin", "HOME": "/var/empty", "SOPS_AGE_SSH_PRIVATE_KEY_FILE": "/etc/ssh/ssh_host_ed25519_key"})
+
+    def test_an_age_key(self):
+        self.assertEqual(self.environment("", "/var/lib/sops/key.txt"), {
+            "PATH": "/bin", "HOME": "/var/empty", "SOPS_AGE_KEY_FILE": "/var/lib/sops/key.txt"})
+
+
 if __name__ == "__main__":
     unittest.main()

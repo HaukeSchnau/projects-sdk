@@ -36,6 +36,7 @@ PLANNER = os.environ.get("APP_DEPLOYMENTS_PLANNER", "project-runtime")
 SOPS = os.environ.get("APP_DEPLOYMENTS_SOPS", "sops")
 SOPS_FILE = os.environ.get("APP_DEPLOYMENTS_SOPS_FILE", "")
 SOPS_KEY_FILE = os.environ.get("APP_DEPLOYMENTS_SOPS_KEY_FILE", "")
+SOPS_SSH_KEY_FILE = os.environ.get("APP_DEPLOYMENTS_SOPS_SSH_KEY_FILE", "")
 ROUTES_FILE = Path(os.environ.get("APP_DEPLOYMENTS_PLACEMENT_ROUTES", "/var/lib/app-deployments/placements/routes.json"))
 CREDENTIALS = Path(os.environ.get("APP_DEPLOYMENTS_PLACEMENT_CREDENTIALS", "/run/app-deployments"))
 UNITS = Path(os.environ.get("APP_DEPLOYMENTS_PLACEMENT_UNITS", "/run/systemd/system"))
@@ -313,10 +314,27 @@ def plan(policy: dict) -> None:
         raise Refused([f"the release: {reason}" for reason in outcome.get("reasons", [])])
 
 
+def sops_environment() -> dict:
+    """sops' environment with the host's key alone, its SSH host key or else an age key. sops also takes
+    keys from variables of its own, from ~/.ssh and from its configuration directory below HOME, so those go."""
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith("SOPS_") and name not in ("GNUPGHOME", "XDG_CONFIG_HOME")
+    }
+    env["HOME"] = "/var/empty"
+    if SOPS_SSH_KEY_FILE:
+        env["SOPS_AGE_SSH_PRIVATE_KEY_FILE"] = SOPS_SSH_KEY_FILE
+    else:
+        env["SOPS_AGE_KEY_FILE"] = SOPS_KEY_FILE
+    return env
+
+
 def decrypt(key: str) -> str:
     path = "".join(f'["{part}"]' for part in key.split("/"))
-    env = {**os.environ, "SOPS_AGE_KEY_FILE": SOPS_KEY_FILE}
-    result = subprocess.run([SOPS, "-d", "--extract", path, SOPS_FILE], check=False, capture_output=True, text=True, env=env)
+    result = subprocess.run(
+        [SOPS, "-d", "--extract", path, SOPS_FILE], check=False, capture_output=True, text=True, env=sops_environment()
+    )
     if result.returncode != 0:
         raise Refused([f"{key} can't be decrypted from this host's secrets"])
     return result.stdout
