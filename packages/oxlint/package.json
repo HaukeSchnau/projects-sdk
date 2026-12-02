@@ -1,6 +1,6 @@
 {
   "name": "@schnau/oxlint",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Shared oxlint preset for Vite+: the lint baseline, anti-slop, and rules for our TypeScript conventions",
   "license": "MIT",
   "files": [
@@ -33,14 +33,14 @@
     "@oxlint/plugins": "1.94.0"
   },
   "devDependencies": {
-    "@effect/tsgo": "^0.73.4",
+    "@effect/tsgo": "^0.74.1",
     "@schnau/tsconfig": "workspace:*",
     "@types/node": "^24.0.0",
     "tsrs": "7.1.0-beta.tsrs4",
     "vite-plus": "^1.8.0"
   },
   "peerDependencies": {
-    "@effect/tsgo": "^0.73.4",
+    "@effect/tsgo": "^0.73.4 || ^0.74.0",
     "vite-plus": "^1.8.0"
   },
   "peerDependenciesMeta": {

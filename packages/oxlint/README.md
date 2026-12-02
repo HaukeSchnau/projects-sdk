@@ -22,7 +22,7 @@ export default defineConfig({
     extends: [
       Preset.base({ ownPackages: ["@stu/"] }),
       Preset.effect(),
-      Preset.react({ files: ["apps/app/**", "apps/web/**", "packages/ui/**"] }),
+      Preset.react({ files: ["apps/app/**", "apps/web/**", "packages/ui/**"], atoms: true }),
       Preset.expo({ files: ["apps/app/**", "packages/ui/**"] }),
     ],
     // `extends` doesn't carry `ignorePatterns`.
@@ -38,10 +38,10 @@ export default defineConfig({
 });
 ```
 
-The package needs Vite+ 1.8 (oxlint 1.94). The Effect part also needs `@effect/tsgo`, with
-`"prepare": "effect-tsgo patch --oxlint --tsrs --no-typescript"` in `package.json` so oxlint knows
-the `effecttsgo` rules, and the tsconfig extends `@schnau/tsconfig/effect` (0.1.2 or later) for
-`effecttsgo/prefer-namespace-import`.
+The package needs Vite+ 1.8 (oxlint 1.94). The Effect part also needs `@effect/tsgo` 0.73.4 or 0.74,
+with `"prepare": "effect-tsgo patch --oxlint --tsrs --no-typescript"` in `package.json` so oxlint
+knows the `effecttsgo` rules, and the tsconfig extends `@schnau/tsconfig/effect` (0.1.2 or later)
+for `effecttsgo/prefer-namespace-import`.
 
 pnpm installs a version only a day after its release. Our own package can skip the wait:
 
@@ -106,7 +106,6 @@ For every repository.
   - `import/no-default-export`, except in configs (`*.config.*`), Alchemy stacks (`alchemy.run.ts`),
     Astro pages (`src/pages/**`) and the files in `defaultExports`.
   - `import/no-relative-parent-imports`: cross-folder imports use subpath imports (`#/ui/Button.tsx`).
-  - `import/extensions`: relative imports carry `.ts` or `.tsx`, type imports too.
   - `unicorn/filename-case`, see [File names](#file-names).
   - `node/no-process-env`, except in configs, Alchemy stacks, `config.ts`, `Config.ts`, `env.ts`,
     `Env.ts` and the files in `configModules`.
@@ -132,21 +131,31 @@ For every repository.
 
 ### `Preset.effect(options?)`
 
-For Effect code. Every rule of @effect/tsgo's `correctness`, `antipattern` and `style` presets at
-`error`, read from the repository's own `@effect/tsgo` so the names match the patched oxlint.
-anti-slop's Effect rules `no-manual-effect-error-tag`, `no-manual-tagged-construction` and
+For Effect code in `files`. Every rule of @effect/tsgo's `correctness`, `antipattern` and `style`
+presets at `error`, read from the repository's own `@effect/tsgo` so the names match the patched
+oxlint. anti-slop's Effect rules `no-manual-effect-error-tag`, `no-manual-tagged-construction` and
 `no-service-constructor-imports`. Our `effect-fn-name`, `no-inline-schema-compile`,
 `prefer-catch-tags`, `tagged-error-name`, `prefer-effect-fn` and `constant-log-message` outside
 tests, and `no-manual-effect-runtime-in-tests` in tests. Off, with reasons:
 `effecttsgo/unstable-api-usage`, `effecttsgo/strict-effect-provide`,
 `effecttsgo/effect-try-without-catch`, `effecttsgo/missing-pipeable-signature`,
-`anti-slop-effect/no-manual-tag-comparison`, `anti-slop-effect/prefer-effect-match`,
-`eslint/no-underscore-dangle`.
+`effecttsgo/yield-in-call-argument`, `anti-slop-effect/no-manual-tag-comparison`,
+`anti-slop-effect/prefer-effect-match`, `eslint/no-underscore-dangle`.
+
+| Option  | Default                             | Meaning                                                  |
+| ------- | ----------------------------------- | -------------------------------------------------------- |
+| `files` | `["**/*.{ts,tsx,mts,cts}"]`         | Where Effect code lives; JavaScript configs stay outside |
+| `tests` | `["**/*.{test,spec}.{ts,tsx,mts}"]` | Where the test rules run                                 |
+
+The rules stay at the top level, and an override turns all of them off outside `files`. So a
+repository turns one off in its own `rules`, as before, but can't turn one on outside `files`
+there. A repository whose lint plugins or scripts aren't Effect code names its Effect code:
+`Preset.effect({ files: ["apps/*/src/**", "packages/*/src/**"] })`.
 
 #### Which Effect presets
 
-@effect/tsgo 0.73.4 ships seven presets. `correctness` (26 rules), `antipattern` (21) and `style`
-(77) are its rule groups. `effectNative` (28) asks for Effect's APIs over globals such as `Date`,
+@effect/tsgo 0.74.1 ships seven presets. `correctness` (26 rules), `antipattern` (21) and `style`
+(78) are its rule groups. `effectNative` (28) asks for Effect's APIs over globals such as `Date`,
 `fetch`, `console`, `JSON` and `process.env`. `recommended` and `strict` hold the 100 rules that are
 on by default, at their default severity or all at `error`. `maintainers` is for Effect's own code.
 
@@ -154,8 +163,10 @@ The part takes `correctness`, `antipattern` and `style`, which our conventions n
 
 - oxlint's `correctness` and `suspicious` categories already turn on all 47 rules of `correctness`
   and `antipattern`, so `strict` and the three groups differ only in style rules and in
-  `abort-controller-in-effect`. `style` adds 21 rules that are off by default, among them
-  `prefer-namespace-import`, which our import convention needs.
+  `abort-controller-in-effect`. `style` adds 22 rules that are off by default, among them
+  `prefer-namespace-import`, which our import convention needs, and, since 0.74,
+  `sql-tagged-row-type-to-sql-schema`, which asks for `SqlSchema` where `` sql<Row>`…` `` only
+  asserts the row type.
 - `effectNative`'s rules for code outside Effect (`global-date`, `global-console`, `global-json`)
   fit only directories that are Effect throughout, so they need globs per repository, and its
   native-method rules (`prefer-effect-array`, `prefer-effect-string`, `prefer-effect-record`)
@@ -172,23 +183,33 @@ const errors = (rules: ReadonlyArray<string>) =>
 overrides: [{ files: ["apps/server/**"], rules: errors(Object.keys(effectNative.rules ?? {})) }],
 ```
 
-### `Preset.react({ files, tests? })`
+### `Preset.react({ files, tests?, atoms? })`
 
-For React code in `files`. The `react` and `jsx-a11y` plugins, `react/rules-of-hooks`, and our
-`no-ad-hoc-state-or-effects` and `no-hookless-use-function` in `files`, `require-disposable-render`
-in tests. Off, with reasons: `react/exhaustive-deps`, `react/no-unstable-nested-components`,
+For React code in `files`. The `react` and `jsx-a11y` plugins, `react/rules-of-hooks` and our
+`no-hookless-use-function` in `files`, `require-disposable-render` in component tests. Off, with
+reasons: `react/exhaustive-deps`, `react/no-unstable-nested-components`,
 `react/jsx-no-constructed-context-values`, `react/no-object-type-as-default-prop`,
 `react/react-in-jsx-scope`, `jsx-a11y/no-autofocus`. Outside `files`, a function named `use`, such
 as `HttpRouter.use`, is no hook.
 
+| Option  | Default                    | Meaning                                                 |
+| ------- | -------------------------- | ------------------------------------------------------- |
+| `files` | required                   | Where React code lives                                  |
+| `tests` | `["**/*.{test,spec}.tsx"]` | Component tests, where `require-disposable-render` runs |
+| `atoms` | `false`                    | Runs `no-ad-hoc-state-or-effects` in `files`            |
+
+`atoms` is for code that keeps its state in Effect Atom and builds with the React Compiler.
+`no-ad-hoc-state-or-effects` sends state to atoms and memoization to the compiler, so without them
+it reports every `useState`, `useEffect` and `useMemo`.
+
 ### `Preset.expo({ files, routes? })`
 
 For the code in `files` that runs on devices, next to the React part. Our
-`no-hermes-unsupported-apis` and `platform-twin-extension`, and `import/extensions` reversed:
-imports stay extensionless, because Metro resolves `.ios`, `.android` and `.web` variants only from
-extensionless imports. `routes` (`**/src/app/**` and `app/**` by default) may default-export their
-screen. Off in `files`, with reasons: `unicorn/no-array-sort` and `unicorn/no-array-reverse`, which
-push toward `toSorted` and `toReversed` that Hermes lacks, and `react/style-prop-object`.
+`no-hermes-unsupported-apis` and `platform-twin-extension`. `routes` (`**/src/app/**` and `app/**`
+by default) may default-export their screen. Off in `files`, with reasons: `unicorn/no-array-sort`
+and `unicorn/no-array-reverse`, which push toward `toSorted` and `toReversed` that Hermes lacks,
+`react/style-prop-object`, and `react/capitalized-calls`, which takes React Native libraries'
+factories such as `Gesture.Pan()` and `Skia.XYWHRect()` for components called as functions.
 
 ## File names
 
@@ -228,15 +249,34 @@ files it finds.
 | `prefer-catch-tags`                  | effect      | `Effect.catchTag` where `Effect.catchTags` works                                         |
 | `tagged-error-name`                  | effect      | Tagged errors named `...Error` or tagged other than `Domain.ClassName`                   |
 | `constant-log-message`               | effect      | Values turned into text in log messages and annotations                                  |
-| `no-inline-schema-compile`           | effect      | `Schema.decode...`/`encode...` compiled inside a function body                           |
+| `no-inline-schema-compile`           | effect      | `Schema.decode...`/`encode...` of a hoistable schema compiled inside a function body     |
 | `no-manual-effect-runtime-in-tests`  | effect      | `Effect.runPromise` and friends in tests, where `it.effect` belongs                      |
-| `no-ad-hoc-state-or-effects`         | react       | React's state, effect and memo hooks outside documented custom hooks                     |
+| `no-ad-hoc-state-or-effects`         | react       | React's state, effect and memo hooks outside documented custom hooks, with `atoms`       |
 | `no-hookless-use-function`           | react       | A `use…` function that calls no hook                                                     |
 | `require-disposable-render`          | react       | Hand-made React roots, `act` and lifecycle hooks in component tests                      |
 | `no-hermes-unsupported-apis`         | expo        | `toSorted`, `toReversed`, `toSpliced` and `Intl.Segmenter`, which Hermes lacks           |
 | `platform-twin-extension`            | expo        | A platform file that a twin with another extension shadows in Metro                      |
 
 Many of them come from T3 Code's lint plugin (MIT, `T3CODE-LICENSE`).
+
+## Changes in 0.1.1
+
+- No part sets `import/extensions` any more: the base asked relative imports for `.ts` or `.tsx`,
+  and the Expo part asked for none.
+- `no-ad-hoc-state-or-effects` runs only with `Preset.react({ atoms: true })`.
+- `Preset.react`'s `tests` default to component tests (`.test.tsx`), so `require-disposable-render`
+  leaves server tests alone.
+- `Preset.effect` takes `files`, TypeScript source by default, and no longer lints JavaScript
+  configs.
+- Off, with reasons: `react/capitalized-calls` in the Expo part, `effecttsgo/yield-in-call-argument`
+  in the Effect part.
+- `no-inline-schema-compile` passes a schema that reads a value bound inside the function: a
+  parameter, a loop's entry or a call's result.
+- `@effect/tsgo` 0.74 works too. 0.74.1 no longer pipes React hooks in
+  `missed-pipeable-opportunity`, and 0.74 adds `sql-tagged-row-type-to-sql-schema` to `style`.
+
+To upgrade, pass `atoms: true` where the React code should keep `no-ad-hoc-state-or-effects`, and
+delete the repository's own offs for the rules above.
 
 ## Develop
 
