@@ -173,6 +173,11 @@ through, even if its activation or health check then fails, and when no
 Release waits any more. The next deferral starts the clock again, so a broken
 Release doesn't restart a busy service on every retry.
 
+While a Release waits, a deferring task runs with `PROJECT_RELEASE_DEFERRED_SINCE`
+set to that `since` (ISO 8601, UTC), so the Project can stop waiting sooner on
+its own terms, such as at a moment it chooses for the restart. The first attempt
+for a Release runs without it.
+
 Descriptor v3 service Releases may declare interactive commands. The module
 installs the root-only `project-release-command <project> <command>
 [arguments...]` adapter. It resolves the command from the active Release plan,
@@ -344,7 +349,8 @@ A job's schedule is a systemd `calendar` or an `interval`, with an optional `ran
 
 Applying a placement writes, under `/var/lib/app-deployments/<project>/placement`, the policy,
 secret bindings and runtime base the update script then prefers over the compiled ones, and the
-hostname health probes send. It decrypts the bound keys with the host's age key into
+hostname health probes send. It decrypts the bound keys with the host's key (sops-nix's
+`sops.age.sshKeyFile` when set, else `sops.age.keyFile`, and no other key sops would find) into
 `/run/app-deployments/<project>/credentials` and loads them through drop-ins in
 `/run/systemd/system`, which also set the memory limits and replace the schedules of its job
 timers; a rescheduled timer restarts. Its route goes to

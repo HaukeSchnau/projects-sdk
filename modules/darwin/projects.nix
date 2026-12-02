@@ -284,7 +284,7 @@ let
           run_pre_deploy_task() {
             timeout --kill-after=30 "$2s" \
               ${sudo} -u ${lib.escapeShellArg user} -- ${asReleaseUser} \
-              ${release.projectPreDeployTaskScript} "$1"
+              ${release.projectPreDeployTaskScript} "$1" "''${3:-}"
           }
         '';
         serviceActive = "service_active";

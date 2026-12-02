@@ -49,7 +49,7 @@ service.address.ipv4; // the host's public address, for a DNS record
   it before dropping it. `database.connections` (40 by default) is what its role may hold.
   `RemovalPolicy.retain()` keeps the service running too, since Alchemy never deletes it.
 - A secret is `{ sops: "<key>" }`, a key of the host's SOPS file under the grant's prefix, or a
-  `Redacted` value, which the host seals with its age key. The process reads each from the file
+  `Redacted` value, which the host seals with its key. The process reads each from the file
   `<NAME>_FILE` names.
 - `release.paths` names several store paths, such as an architecture-independent bundle and the
   host's Node. They must be in a cache the host substitutes from.
