@@ -1,103 +1,67 @@
-import { antipattern, correctness, style } from "@effect/tsgo/oxlint-presets";
+import { Preset } from "@schnau/oxlint";
 import { defineConfig } from "vite-plus";
+import { defaultExclude } from "vite-plus/test/config";
 
-const errors = (rules: ReadonlyArray<string>) =>
-  Object.fromEntries(rules.map((rule): [string, "error"] => [rule, "error"]));
-
-const effectRules = [correctness, antipattern, style].flatMap((preset) =>
-  Object.keys(preset.rules ?? {}),
-);
+// Each rule's fixture marks the lines it must report with `-- fixture:` directives.
+const fixtures = "packages/oxlint/fixtures";
 
 export default defineConfig({
   fmt: {
     ignorePatterns: [
       // Vendored as upstream wrote it, so the next update is a plain copy.
-      "tools/oxlint/anti-slop/**",
+      "packages/oxlint/src/anti-slop/**",
       // sops writes this file, and `sops edit` would undo any other indentation.
       "modules/nixos/services/test-secrets/secrets.yaml",
     ],
     sortPackageJson: {},
   },
   test: {
-    // @schnau/fleet has no tests yet.
+    // The fixtures include test files that exist to fail the lint, not to run.
+    exclude: [...defaultExclude, `${fixtures}/**`],
+    // @schnau/fleet has no tests yet, and the fixtures test the lint rules through `vp check`.
     passWithNoTests: true,
   },
   lint: {
+    extends: [
+      Preset.base({
+        ownPackages: ["@schnau/"],
+        // oxlint loads a plugin from its default export.
+        defaultExports: ["packages/oxlint/src/plugin.ts"],
+      }),
+      Preset.effect(),
+      Preset.react({ files: [`${fixtures}/react/**`] }),
+      Preset.expo({ files: [`${fixtures}/expo/**`], routes: [`${fixtures}/expo/app/**`] }),
+    ],
     ignorePatterns: [
-      // Calder's own TypeScript project, with a tsconfig package the workspace doesn't install.
-      ".calder",
+      ...Preset.ignorePatterns,
       // Vendored as upstream wrote it; upstream lints and tests it.
-      "tools/oxlint/anti-slop",
+      "packages/oxlint/src/anti-slop",
     ],
-    plugins: ["effecttsgo", "eslint", "import", "oxc", "typescript", "unicorn"],
-    jsPlugins: [
-      { name: "anti-slop", specifier: "./tools/oxlint/anti-slop/index.ts" },
-      { name: "anti-slop-effect", specifier: "./tools/oxlint/anti-slop/effect/index.ts" },
+    overrides: [
+      {
+        // @schnau/fleet predates the preset. Meeting these rules renames its exports and its errors'
+        // tags, which its callers see, so that waits for a minor release of its own (52 findings).
+        files: ["packages/fleet/**"],
+        rules: {
+          "effecttsgo/prefer-namespace-import": "off",
+          "schnau/effect-fn-name": "off",
+          "schnau/module-shape": "off",
+          "schnau/no-low-value-comments": "off",
+          "schnau/prefer-effect-fn": "off",
+          "schnau/tagged-error-name": "off",
+
+          // `Fleet.providers()` is the published API, and it builds fresh provider layers on each
+          // call: a shared layer is memoized, so a second stack would get the first one's Stack and
+          // Stage (3 findings).
+          // https://github.com/Effect-TS/tsgo/blob/main/docs/rules/lazy-effect.md
+          "effecttsgo/lazy-effect": "off",
+        },
+      },
+      {
+        // The preset says why it turns each rule off, as a repository's vite.config.ts does.
+        files: ["packages/oxlint/src/Preset.ts", `${fixtures}/require-off-reason.ts`],
+        rules: { "schnau/require-off-reason": "error" },
+      },
     ],
-    categories: {
-      correctness: "error",
-      perf: "error",
-      suspicious: "error",
-    },
-    rules: {
-      ...errors(effectRules),
-
-      "eslint/eqeqeq": "error",
-      "typescript/consistent-type-imports": "error",
-      "typescript/no-explicit-any": "error",
-      "typescript/no-non-null-assertion": "error",
-      "unicorn/prefer-node-protocol": "error",
-
-      "oxc/no-accumulating-spread": "error",
-      "anti-slop/no-array-filter-map": "error",
-      "anti-slop/no-reduce-accumulator-copy": "error",
-      "anti-slop/no-chained-type-assertions": "error",
-      "anti-slop/no-conditional-empty-object-spread": "error",
-      "anti-slop/no-known-value-widening": "error",
-      "anti-slop/no-module-mocking": "error",
-      "anti-slop/no-object-parameters": "error",
-      "anti-slop/no-reflect-apply": "error",
-      "anti-slop/no-reflect-get": "error",
-      "anti-slop/no-runtime-typeof": "error",
-      "anti-slop/no-shape-in-symbol-names": "error",
-      "anti-slop/no-unknown-parameters": "error",
-      "anti-slop/no-unknown-returns": "error",
-      "anti-slop/no-unknown-type-aliases": "error",
-      "anti-slop/no-unsafe-dictionary-type": "error",
-      "anti-slop/no-widen-then-assert": "error",
-      "anti-slop/require-readable-spacing": "error",
-      "anti-slop/require-safety-comment-for-type-assertion": "error",
-      "anti-slop-effect/no-manual-effect-error-tag": "error",
-      "anti-slop-effect/no-manual-tag-comparison": "error",
-      "anti-slop-effect/no-manual-tagged-construction": "error",
-      "anti-slop-effect/no-service-constructor-imports": "error",
-      "anti-slop-effect/prefer-effect-match": "error",
-
-      // Every module of effect/http is marked unstable, and @schnau/fleet talks HTTP to its hosts
-      // (14 findings).
-      // https://github.com/Effect-TS/tsgo/blob/main/docs/rules/unstable-api-usage.md
-      "effecttsgo/unstable-api-usage": "off",
-
-      // `Fleet.providers()` is the published API, and it builds fresh provider layers on each call:
-      // a shared layer is memoized, so a second stack would get the first one's Stack and Stage
-      // (3 findings).
-      // https://github.com/Effect-TS/tsgo/blob/main/docs/rules/lazy-effect.md
-      "effecttsgo/lazy-effect": "off",
-
-      // Two of the five are `Fleet.Service` and `Fleet.Placement`, whose signature alchemy's
-      // `Resource` defines. The others are Host.ts's helpers for those two, which nobody pipes
-      // (5 findings).
-      // https://github.com/Effect-TS/tsgo/blob/main/docs/rules/missing-pipeable-signature.md
-      "effecttsgo/missing-pipeable-signature": "off",
-
-      // `send` provides its own fetch client, so a stack needs no HTTP layer for the provider. That
-      // is the library's boundary, which the rule can't tell from library code (1 finding).
-      // https://github.com/Effect-TS/tsgo/blob/main/docs/rules/strict-effect-provide.md
-      "effecttsgo/strict-effect-provide": "off",
-    },
-    options: {
-      typeAware: true,
-      typeCheck: true,
-    },
   },
 });

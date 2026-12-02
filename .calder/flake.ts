@@ -19,5 +19,5 @@ export const flake = Flake.make({
     "service-controller",
     "service-controller-unit",
   ],
-  devShells: ["default"],
+  devShells: ["default", "release"],
 });
