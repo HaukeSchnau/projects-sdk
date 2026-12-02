@@ -7,6 +7,3 @@ pmOnFail: error
 allowBuilds:
   esbuild: true
   workerd: false
-
-minimumReleaseAgeExclude:
-  - "@schnau/tsconfig"

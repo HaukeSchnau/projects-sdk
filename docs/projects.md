@@ -5,7 +5,7 @@ on a host: development instances of live checkouts, and releases through
 [app deployments](./app-deployments.md). It needs `nixosModules.appDeployments`
 and the host's fleet modules ([Host contract](../README.md#host-contract)).
 With sops-nix, secret bindings may name SOPS keys; with Home Manager and
-nix-infra-modules' `homeManagerModules.workspaceRepos`, canonical checkouts are
+fleet-kit's `homeManagerModules.workspaceRepos`, canonical checkouts are
 cloned and kept up to date.
 
 ```nix

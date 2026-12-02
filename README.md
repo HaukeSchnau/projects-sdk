@@ -15,6 +15,8 @@ NixOS and nix-darwin modules that run it.
 | `devenvModules.project`                           | Process and task annotations for devenv, and the development contract they export       | [Project devenv](docs/project-devenv.md)                  |
 | `lib.toolchain`                                   | The Node and pnpm every TypeScript repository shares                                    | [Toolchain](docs/toolchain.md)                            |
 | `@schnau/fleet`                                   | Alchemy provider: `Fleet.Service` and `Fleet.Placement` against a host's grant          | [packages/fleet](packages/fleet/README.md)                |
+| `@schnau/tsconfig`                                | The base tsconfig, and `@schnau/tsconfig/effect` for Effect code                        | [packages/tsconfig](packages/tsconfig/README.md)          |
+| `@schnau/oxlint`                                  | The oxlint preset for Vite+: the lint baseline, anti-slop and our own rules             | [packages/oxlint](packages/oxlint/README.md)              |
 
 Take a release tag in the flake and in `devenv.yaml`:
 
@@ -53,9 +55,8 @@ The NixOS modules run inside a host's own fleet modules and read these options f
   `hostName`, `backend` (`scheme`, `address`, `port`), `tailscaleOnly`, `sourceRanges` and
   `extraConfig`.
 
-nix-infra-modules' `nixosModules.caddyIngress` declares all three. Any module that declares
-them with the same types will do; [checks/fleet-host.nix](checks/fleet-host.nix) is the one the
-checks use. The nix-darwin module declares everything it reads itself.
+Any module that declares them with the same types will do; [checks/fleet-host.nix](checks/fleet-host.nix)
+is the one the checks use. The nix-darwin module declares everything it reads itself.
 
 ## Example
 
@@ -71,16 +72,20 @@ Releases are lightweight tags `vMAJOR.MINOR.PATCH` on `main` (`git tag v0.2.0 <c
 name another rev than `flake.lock`. A release that changes an option, the descriptor schema or the
 provider's API in a way callers notice raises the minor version while the major is 0.
 
+`@schnau/tsconfig` and `@schnau/oxlint` release on their own, apart from the tags: a commit on `main`
+that raises a package's `version` stages it on npm, and a maintainer approves it
+([packages/tsconfig](packages/tsconfig/README.md#publish)).
+
 ## Checks
 
 ```sh
 nix flake check --all-systems     # every module, the controller's tests, the service controller VM test
 nix develop -c pnpm install
-nix develop -c pnpm check         # oxfmt, oxlint and the type check of @schnau/fleet
+nix develop -c pnpm check         # oxfmt, oxlint over the preset's fixtures, the type check
 ```
 
 The service controller's VM test needs `kvm`, so it builds on x86_64-linux.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). `tools/oxlint/anti-slop` is vendored under its own license.
+MIT, see [LICENSE](LICENSE). `packages/oxlint/src/anti-slop` is vendored under its own license.

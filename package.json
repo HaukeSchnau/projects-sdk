@@ -9,8 +9,8 @@
   },
   "devDependencies": {
     "@effect/tsgo": "^0.73.4",
-    "@oxlint/plugins": "1.94.0",
-    "@schnau/tsconfig": "^0.1.1",
+    "@schnau/oxlint": "workspace:*",
+    "@schnau/tsconfig": "workspace:*",
     "@types/node": "^24.0.0",
     "tsrs": "7.1.0-beta.tsrs4",
     "vite-plus": "^1.8.0"

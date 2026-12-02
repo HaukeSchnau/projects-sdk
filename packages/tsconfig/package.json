@@ -1,0 +1,14 @@
+{
+  "name": "@schnau/tsconfig",
+  "version": "0.1.3",
+  "description": "Base tsconfig for TypeScript that Node runs from source and the native compiler checks",
+  "license": "MIT",
+  "files": [
+    "tsconfig.json",
+    "effect.json"
+  ],
+  "exports": {
+    ".": "./tsconfig.json",
+    "./effect": "./effect.json"
+  }
+}

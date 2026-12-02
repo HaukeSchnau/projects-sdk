@@ -1,6 +1,6 @@
 # What the host modules need from the host's own fleet modules (README.md, "Host contract"): the
 # fleet switch, the base domain and the ingress's virtual hosts. The checks import this in their
-# place. nix-infra-modules' caddyIngress declares the same options with the same types.
+# place.
 { lib, ... }:
 let
   inherit (lib) mkOption types;
