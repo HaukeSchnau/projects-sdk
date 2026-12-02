@@ -68,7 +68,7 @@ let
     runPreDeployTask = "run_pre_deploy_task";
     definitions = lib.optionalString (isProject && isService) ''
       run_pre_deploy_task() {
-        local task="$1" timeout="$2" secret path
+        local task="$1" timeout="$2" deferred_since="''${3:-}" secret path
         local -a credential_args systemd_run_args
         credential_args=()
         while IFS=$'\t' read -r secret path; do
@@ -126,7 +126,7 @@ let
         )
         systemd_run_args+=("''${credential_args[@]}")
         systemd-run "''${systemd_run_args[@]}" \
-          ${release.projectPreDeployTaskScript} "$task"
+          ${release.projectPreDeployTaskScript} "$task" "$deferred_since"
       }
     '';
   };

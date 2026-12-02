@@ -173,6 +173,11 @@ through, even if its activation or health check then fails, and when no
 Release waits any more. The next deferral starts the clock again, so a broken
 Release doesn't restart a busy service on every retry.
 
+While a Release waits, a deferring task runs with `PROJECT_RELEASE_DEFERRED_SINCE`
+set to that `since` (ISO 8601, UTC), so the Project can stop waiting sooner on
+its own terms, such as at a moment it chooses for the restart. The first attempt
+for a Release runs without it.
+
 Descriptor v3 service Releases may declare interactive commands. The module
 installs the root-only `project-release-command <project> <command>
 [arguments...]` adapter. It resolves the command from the active Release plan,
