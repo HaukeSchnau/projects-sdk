@@ -29,7 +29,7 @@ export default defineConfig({
         defaultExports: ["packages/oxlint/src/plugin.ts"],
       }),
       Preset.effect(),
-      Preset.react({ files: [`${fixtures}/react/**`] }),
+      Preset.react({ files: [`${fixtures}/react/**`], atoms: true }),
       Preset.expo({ files: [`${fixtures}/expo/**`], routes: [`${fixtures}/expo/app/**`] }),
     ],
     ignorePatterns: [

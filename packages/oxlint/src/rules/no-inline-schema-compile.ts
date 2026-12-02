@@ -1,11 +1,10 @@
-import { defineRule, type ESTree } from "@oxlint/plugins";
+import { defineRule, type ESTree, type Scope, type Variable } from "@oxlint/plugins";
 
-import { resolve } from "./internal/bindings.ts";
-import { enclosingFunction, memberKey, unwrap } from "./internal/syntax.ts";
+import { enclosingFunction, memberKey, pathOf, unwrap } from "./internal/syntax.ts";
 
 // Ported from T3 Code's rule of the same name (github.com/pingdotgg/t3code, MIT, copyright T3 Tools
-// Inc.). T3 counts any member expression as a schema declared elsewhere. Here `table.codec` on a
-// parameter doesn't count, because it can't be hoisted either.
+// Inc.). T3 reports any schema in a member expression. Here a schema that reads a value bound inside
+// the function, such as a parameter's `table.codec`, passes, because it can't be hoisted.
 
 const COMPILERS = new Set([
   "is",
@@ -36,6 +35,23 @@ const COMPILERS = new Set([
   "encodeUnknownSync",
 ]);
 
+const contains = (outer: ESTree.Span, inner: ESTree.Span) =>
+  inner.start >= outer.start && inner.end <= outer.end;
+
+/** The variables `node` reads, from its scope and the scopes nested in it. */
+function variablesRead(scope: Scope, node: ESTree.Node): ReadonlyArray<Variable> {
+  return [
+    ...scope.references.flatMap((reference) =>
+      reference.resolved !== null && contains(node, reference.identifier)
+        ? [reference.resolved]
+        : [],
+    ),
+    ...scope.childScopes
+      .filter((child) => contains(node, child.block))
+      .flatMap((child) => variablesRead(child, node)),
+  ];
+}
+
 /** `decodeSync` for `Schema.decodeSync`, null for any other callee. */
 function schemaMember(callee: ESTree.Node): string | null {
   const expression = unwrap(callee);
@@ -63,25 +79,13 @@ export const noInlineSchemaCompile = defineRule({
     },
   },
   create(context) {
-    /** Whether `node` is a member of a function parameter, such as `table.codec`. */
-    const isParameterMember = (node: ESTree.MemberExpression) => {
-      let root = unwrap(node.object);
-
-      while (root.type === "MemberExpression") root = unwrap(root.object);
-
-      return (
-        root.type === "Identifier" &&
-        resolve(context, root, root.name)?.defs[0]?.type === "Parameter"
-      );
-    };
-
     /** `Homework` or `Sync.Row`: a schema declared once, somewhere else. */
     const isStaticSchemaReference = (node: ESTree.Node) => {
       const expression = unwrap(node);
 
       if (expression.type === "Identifier") return /^[A-Z]/u.test(expression.name);
 
-      return expression.type === "MemberExpression" && !isParameterMember(expression);
+      return expression.type === "MemberExpression" && pathOf(expression) !== null;
     };
 
     /** `Schema.Struct({ … })`: a schema built right here, on every call. */
@@ -99,6 +103,41 @@ export const noInlineSchemaCompile = defineRule({
       return inner !== undefined && (isStaticSchemaReference(inner) || isInlineSchema(inner));
     };
 
+    /**
+     * Whether `node` reads a value bound inside the function, such as a parameter, a loop's entry or
+     * a call's result, which a module-level const can't hold. A local const with a schema built from
+     * module-level values doesn't count, because it can move out with the compiler.
+     */
+    const readsLocal = (node: ESTree.Node, seen: Set<Variable> = new Set()): boolean =>
+      variablesRead(context.sourceCode.getScope(node), node).some((variable) => {
+        const definition = variable.defs[0];
+
+        if (
+          variable.scope.type === "module" ||
+          variable.scope.type === "global" ||
+          definition === undefined ||
+          contains(node, definition.name) ||
+          seen.has(variable)
+        ) {
+          return false;
+        }
+
+        seen.add(variable);
+
+        const init =
+          definition.node.type === "VariableDeclarator" &&
+          definition.parent?.type === "VariableDeclaration" &&
+          definition.parent.kind === "const"
+            ? definition.node.init
+            : null;
+
+        return (
+          init === null ||
+          !(isInlineSchema(init) || isStaticSchemaReference(init)) ||
+          readsLocal(init, seen)
+        );
+      });
+
     return {
       CallExpression(node) {
         const method = schemaMember(node.callee);
@@ -111,7 +150,7 @@ export const noInlineSchemaCompile = defineRule({
 
         const [schema] = node.arguments;
 
-        if (schema === undefined) return;
+        if (schema === undefined || readsLocal(schema)) return;
 
         if (isInlineSchema(schema)) {
           context.report({ node: node.callee, messageId: "inlineSchema", data: { method } });

@@ -25,6 +25,10 @@ const errors = (rules: ReadonlyArray<string>) =>
 /** Test files, unless a part's `tests` option names others. */
 export const tests: ReadonlyArray<string> = ["**/*.{test,spec}.{ts,tsx,mts}"];
 
+const componentTests = ["**/*.{test,spec}.tsx"];
+
+const typeScript = ["**/*.{ts,tsx,mts,cts}"];
+
 /**
  * `ignorePatterns` don't carry through `extends`, so a repository spreads these into its own:
  * Calder's TypeScript project, whose tsconfig package the workspace doesn't install.
@@ -119,7 +123,6 @@ export const base = (options: BaseOptions = {}): OxlintConfig => {
       "import/no-default-export": "error",
       // Cross-folder imports use subpath imports: `#/ui/Button.tsx`.
       "import/no-relative-parent-imports": "error",
-      "import/extensions": ["error", "always", { ignorePackages: true, checkTypeImports: true }],
       // PascalCase modules and components, kebab-case scripts and entry points, `use…` hooks.
       "unicorn/filename-case": [
         "error",
@@ -256,6 +259,8 @@ const effectPresetRules = (): ReadonlyArray<string> => {
 };
 
 export interface EffectOptions {
+  /** Where Effect code lives. TypeScript source by default, which leaves out JavaScript configs. */
+  readonly files?: ReadonlyArray<string>;
   readonly tests?: ReadonlyArray<string>;
 }
 
@@ -266,54 +271,64 @@ export interface EffectOptions {
 export const effect = (options: EffectOptions = {}): OxlintConfig => {
   const testFiles = [...(options.tests ?? tests)];
 
+  const rules = {
+    // `effecttsgo/prefer-namespace-import` reads `namespaceImportPackages` from the Effect plugin
+    // in @schnau/tsconfig/effect.
+    ...errors(effectPresetRules()),
+
+    "anti-slop-effect/no-manual-effect-error-tag": "error",
+    "anti-slop-effect/no-manual-tagged-construction": "error",
+    "anti-slop-effect/no-service-constructor-imports": "error",
+
+    "schnau/constant-log-message": "error",
+    "schnau/effect-fn-name": "error",
+    "schnau/no-inline-schema-compile": "error",
+    "schnau/prefer-catch-tags": "error",
+    "schnau/prefer-effect-fn": "error",
+    "schnau/tagged-error-name": "error",
+
+    // Every Effect 4 module we build on (rpc, http, sql, cli) is marked unstable.
+    // https://github.com/Effect-TS/tsgo/blob/main/docs/rules/unstable-api-usage.md
+    "effecttsgo/unstable-api-usage": "off",
+
+    // It can't tell an entry point or a test from library code.
+    // https://github.com/Effect-TS/tsgo/blob/main/docs/rules/strict-effect-provide.md
+    "effecttsgo/strict-effect-provide": "off",
+
+    // Half the calls without `catch` drop the failure at once (`Effect.option`, `orElseSucceed`),
+    // where a typed error would go unread.
+    // https://github.com/Effect-TS/tsgo/blob/main/docs/rules/effect-try-without-catch.md
+    "effecttsgo/effect-try-without-catch": "off",
+
+    // It treats every exported fixed-arity function as an Effect-style `self` API and asks for
+    // dual overloads.
+    // https://github.com/Effect-TS/tsgo/blob/main/docs/rules/missing-pipeable-signature.md
+    "effecttsgo/missing-pipeable-signature": "off",
+
+    // Each finding needs a hand-written name for a value read once, mostly an assertion's subject
+    // as in `expect(yield* overlay).toEqual(...)`. The quick fix names every one `value_1`, so the
+    // names collide. 758 findings in Studienbuch.
+    // https://github.com/Effect-TS/tsgo/blob/main/docs/rules/yield-in-call-argument.md
+    "effecttsgo/yield-in-call-argument": "off",
+
+    // A `switch` on `_tag` with `typescript/switch-exhaustiveness-check` is exhaustive without a
+    // runtime `Match` call.
+    // https://github.com/dmmulroy/anti-slop/blob/13909c9/src/effect/rules/no-manual-tag-comparison.ts
+    "anti-slop-effect/no-manual-tag-comparison": "off",
+    // https://github.com/dmmulroy/anti-slop/blob/13909c9/src/effect/rules/prefer-effect-match.ts
+    "anti-slop-effect/prefer-effect-match": "off",
+
+    // Effect's tagged unions expose `_tag`.
+    // https://oxc.rs/docs/guide/usage/linter/rules/eslint/no-underscore-dangle.html
+    "eslint/no-underscore-dangle": "off",
+  } as const;
+
   return {
     plugins: ["effecttsgo"],
     jsPlugins: [antiSlopEffect, schnau],
-    rules: {
-      // `effecttsgo/prefer-namespace-import` reads `namespaceImportPackages` from the Effect plugin
-      // in @schnau/tsconfig/effect.
-      ...errors(effectPresetRules()),
-
-      "anti-slop-effect/no-manual-effect-error-tag": "error",
-      "anti-slop-effect/no-manual-tagged-construction": "error",
-      "anti-slop-effect/no-service-constructor-imports": "error",
-
-      "schnau/constant-log-message": "error",
-      "schnau/effect-fn-name": "error",
-      "schnau/no-inline-schema-compile": "error",
-      "schnau/prefer-catch-tags": "error",
-      "schnau/prefer-effect-fn": "error",
-      "schnau/tagged-error-name": "error",
-
-      // Every Effect 4 module we build on (rpc, http, sql, cli) is marked unstable.
-      // https://github.com/Effect-TS/tsgo/blob/main/docs/rules/unstable-api-usage.md
-      "effecttsgo/unstable-api-usage": "off",
-
-      // It can't tell an entry point or a test from library code.
-      // https://github.com/Effect-TS/tsgo/blob/main/docs/rules/strict-effect-provide.md
-      "effecttsgo/strict-effect-provide": "off",
-
-      // Half the calls without `catch` drop the failure at once (`Effect.option`, `orElseSucceed`),
-      // where a typed error would go unread.
-      // https://github.com/Effect-TS/tsgo/blob/main/docs/rules/effect-try-without-catch.md
-      "effecttsgo/effect-try-without-catch": "off",
-
-      // It treats every exported fixed-arity function as an Effect-style `self` API and asks for
-      // dual overloads.
-      // https://github.com/Effect-TS/tsgo/blob/main/docs/rules/missing-pipeable-signature.md
-      "effecttsgo/missing-pipeable-signature": "off",
-
-      // A `switch` on `_tag` with `typescript/switch-exhaustiveness-check` is exhaustive without a
-      // runtime `Match` call.
-      // https://github.com/dmmulroy/anti-slop/blob/13909c9/src/effect/rules/no-manual-tag-comparison.ts
-      "anti-slop-effect/no-manual-tag-comparison": "off",
-      // https://github.com/dmmulroy/anti-slop/blob/13909c9/src/effect/rules/prefer-effect-match.ts
-      "anti-slop-effect/prefer-effect-match": "off",
-
-      // Effect's tagged unions expose `_tag`.
-      // https://oxc.rs/docs/guide/usage/linter/rules/eslint/no-underscore-dangle.html
-      "eslint/no-underscore-dangle": "off",
-    },
+    // At the top level rather than in an override for `files`, because an override of a part wins
+    // over the repository's top-level rules, which is where a repository turns these off.
+    rules,
     overrides: [
       {
         // Test helpers build inline programs, not reusable services, and test logs reach no one.
@@ -327,6 +342,16 @@ export const effect = (options: EffectOptions = {}): OxlintConfig => {
         files: testFiles,
         rules: { "schnau/no-manual-effect-runtime-in-tests": "error" },
       },
+      {
+        // Outside `files` the part turns nothing on.
+        files: ["**"],
+        excludeFiles: [...(options.files ?? typeScript)],
+        rules: Object.fromEntries(
+          [...Object.keys(rules), "schnau/no-manual-effect-runtime-in-tests"].map(
+            (rule) => [rule, "off"] as const,
+          ),
+        ),
+      },
     ],
   };
 };
@@ -334,7 +359,14 @@ export const effect = (options: EffectOptions = {}): OxlintConfig => {
 export interface ReactOptions {
   /** Where React code lives, such as `["apps/web/**", "packages/ui/**"]`. */
   readonly files: ReadonlyArray<string>;
+  /** Component tests, `.test.tsx` files by default. */
   readonly tests?: ReadonlyArray<string>;
+  /**
+   * The code keeps its state in Effect Atom and builds with the React Compiler, so
+   * `schnau/no-ad-hoc-state-or-effects` keeps React's state, effect and memo hooks in documented
+   * custom hooks.
+   */
+  readonly atoms?: boolean;
 }
 
 /** The part for React code. Elsewhere a function named `use`, such as `HttpRouter.use`, is no hook. */
@@ -369,12 +401,12 @@ export const react = (options: ReactOptions): OxlintConfig => ({
       files: [...options.files],
       rules: {
         "react/rules-of-hooks": "error",
-        "schnau/no-ad-hoc-state-or-effects": "error",
+        "schnau/no-ad-hoc-state-or-effects": options.atoms === true ? "error" : "off",
         "schnau/no-hookless-use-function": "error",
       },
     },
     {
-      files: [...(options.tests ?? tests)],
+      files: [...(options.tests ?? componentTests)],
       rules: { "schnau/require-disposable-render": "error" },
     },
   ],
@@ -396,18 +428,6 @@ export const expo = (options: ExpoOptions): OxlintConfig => ({
       rules: {
         "schnau/no-hermes-unsupported-apis": "error",
         "schnau/platform-twin-extension": "error",
-        // Metro resolves `.ios`, `.android` and `.web` variants only from extensionless imports.
-        "import/extensions": [
-          "error",
-          {
-            ignorePackages: true,
-            checkTypeImports: true,
-            js: "never",
-            jsx: "never",
-            ts: "never",
-            tsx: "never",
-          },
-        ],
 
         // Both push toward `toSorted` and `toReversed`, which Hermes lacks.
         // https://oxc.rs/docs/guide/usage/linter/rules/unicorn/no-array-sort.html
@@ -418,6 +438,12 @@ export const expo = (options: ExpoOptions): OxlintConfig => ({
         // React Native styles are objects or arrays of them.
         // https://oxc.rs/docs/guide/usage/linter/rules/react/style-prop-object.html
         "react/style-prop-object": "off",
+
+        // React Native libraries build with capitalized factories, such as Gesture Handler's
+        // `Gesture.Pan()` and Skia's `Skia.XYWHRect()`, which it takes for components called as
+        // functions.
+        // https://oxc.rs/docs/guide/usage/linter/rules/react/capitalized-calls.html
+        "react/capitalized-calls": "off",
       },
     },
     {
