@@ -72,6 +72,7 @@ let
         addresses
         tokenFile
         grantKeyFile
+        sshKeyFile
         ageKeyFile
         prepareTimeoutSec
         grants
@@ -240,11 +241,26 @@ in
       description = "The SOPS file secrets name keys in.";
     };
 
+    sshKeyFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      # An `ageKeyFile` the host sets wins over sops-nix's SSH key.
+      default =
+        if hasSops && options.fleet.services.serviceController.ageKeyFile.highestPrio >= 1500 then
+          config.sops.age.sshKeyFile or null
+        else
+          null;
+      defaultText = lib.literalExpression "config.sops.age.sshKeyFile, with sops-nix and no ageKeyFile set";
+      description = ''
+        The host's SSH ed25519 key, such as /etc/ssh/ssh_host_ed25519_key, which decrypts the SOPS file
+        (encrypted to its `ssh-ed25519` recipient) and seals secret values at rest. Set this or `ageKeyFile`.
+      '';
+    };
+
     ageKeyFile = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
-      default = if hasSops then config.sops.age.keyFile else null;
-      defaultText = lib.literalExpression "config.sops.age.keyFile, with sops-nix";
-      description = "The host's age key, which decrypts the SOPS file and seals secret values at rest.";
+      default = if hasSops && cfg.sshKeyFile == null then config.sops.age.keyFile else null;
+      defaultText = lib.literalExpression "config.sops.age.keyFile, with sops-nix and no sshKeyFile";
+      description = "The host's age key, which decrypts the SOPS file and seals secret values at rest, when it has no `sshKeyFile`.";
     };
 
     postgresql = {
@@ -314,8 +330,8 @@ in
             message = "fleet.services.serviceController needs tokenFile or grantKeyFile, or nobody can call it.";
           }
           {
-            assertion = cfg.ageKeyFile != null;
-            message = "fleet.services.serviceController.ageKeyFile must be set; it seals secret values.";
+            assertion = (cfg.sshKeyFile == null) != (cfg.ageKeyFile == null);
+            message = "fleet.services.serviceController needs exactly one of sshKeyFile and ageKeyFile; it decrypts and seals secret values with it.";
           }
           {
             assertion = cfg.portRange.from <= cfg.portRange.to;

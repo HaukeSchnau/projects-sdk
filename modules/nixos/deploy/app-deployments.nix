@@ -1020,10 +1020,18 @@ let
     APP_DEPLOYMENTS_PLACEMENT_ROUTES = cfg.placementRoutesFile;
     PYTHONPATH = "${placementsModule}";
   }
-  // lib.optionalAttrs hasSops {
-    APP_DEPLOYMENTS_SOPS_FILE = "${config.sops.defaultSopsFile}";
-    APP_DEPLOYMENTS_SOPS_KEY_FILE = config.sops.age.keyFile;
-  }
+  // lib.optionalAttrs hasSops (
+    {
+      APP_DEPLOYMENTS_SOPS_FILE = "${config.sops.defaultSopsFile}";
+    }
+    # As sops-nix: with an SSH key file it decrypts with that key alone.
+    // (
+      if (config.sops.age.sshKeyFile or null) != null then
+        { APP_DEPLOYMENTS_SOPS_SSH_KEY_FILE = config.sops.age.sshKeyFile; }
+      else
+        { APP_DEPLOYMENTS_SOPS_KEY_FILE = config.sops.age.keyFile; }
+    )
+  )
   // lib.optionalAttrs (hasSops && cfg.webhook.placementKeySecretName != null) {
     APP_DEPLOYMENTS_PLACEMENT_KEY_FILE = config.sops.secrets.${cfg.webhook.placementKeySecretName}.path;
   };

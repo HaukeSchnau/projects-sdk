@@ -1,7 +1,11 @@
+import base64
 import hashlib
 import hmac
 import json
+import os
+import shutil
 import socket
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -390,6 +394,64 @@ class Quoting(unittest.TestCase):
     def test_unit_words_keep_quotes_percent_signs_and_dollars(self):
         self.assertEqual(unit_quote('a "b" %c $d \\e'), '"a \\"b\\" %%c $d \\\\e"')
         self.assertEqual(unit_quote("$HOME", dollar=True), '"$$HOME"')
+
+
+class HostKeyTest(unittest.TestCase):
+    """Secrets decrypt from the SOPS file and seal at rest with the host's key, its SSH host key or an age
+    key, with the real sops, age and ssh-keygen, and with no other key sops would find."""
+
+    def setUp(self):
+        source = Path(__file__).parent / "test-secrets"
+        self.ssh_key = source / "ssh_host_ed25519_key"
+        self.age_key = source / "key.txt"
+        fleet.CONFIG.clear()
+        fleet.CONFIG.update({
+            "sopsFile": str(source / "secrets.yaml"),
+            "sshKeyFile": None,
+            "ageKeyFile": None,
+            "bin": {"sops": shutil.which("sops"), "age": shutil.which("age"), "ageKeygen": shutil.which("age-keygen")},
+        })
+
+    def round_trip(self):
+        self.assertEqual(fleet.decrypt("projects/shop/smtp-password"), "from-sops")
+        self.assertEqual(fleet.unseal(fleet.seal("a value")), "a value")
+
+    def test_the_ssh_host_key(self):
+        fleet.CONFIG["sshKeyFile"] = str(self.ssh_key)
+        self.round_trip()
+        armored = fleet.seal("a value").splitlines()[1:-1]
+        self.assertIn(b"\n-> ssh-ed25519 ", base64.b64decode("".join(armored)))
+
+    def test_an_age_key(self):
+        fleet.CONFIG["ageKeyFile"] = str(self.age_key)
+        self.round_trip()
+
+    def test_an_age_key_file_seals_to_its_first_key(self):
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(directory, ignore_errors=True))
+        second = directory / "second.txt"
+        subprocess.run([fleet.CONFIG["bin"]["ageKeygen"], "-o", str(second)], check=True, capture_output=True)
+        both = directory / "both.txt"
+        both.write_text(self.age_key.read_text() + second.read_text())
+        fleet.CONFIG["ageKeyFile"] = str(both)
+        sealed = fleet.seal("a value")
+        self.assertEqual(fleet.unseal(sealed), "a value")
+        opened = subprocess.run([fleet.CONFIG["bin"]["age"], "--decrypt", "--identity", str(second)],
+                                input=sealed, capture_output=True, text=True)
+        self.assertNotEqual(opened.returncode, 0)
+
+    def test_sops_reads_the_host_key_alone(self):
+        fleet.CONFIG["sshKeyFile"] = str(self.ssh_key.with_name("missing"))
+        with mock.patch.dict(os.environ, {"SOPS_AGE_KEY_FILE": str(self.age_key)}):
+            with self.assertRaises(fleet.Failed):
+                fleet.decrypt("projects/shop/smtp-password")
+
+    def test_a_value_sealed_to_the_host_key_needs_it(self):
+        fleet.CONFIG["sshKeyFile"] = str(self.ssh_key)
+        sealed = fleet.seal("a value")
+        fleet.CONFIG.update(sshKeyFile=None, ageKeyFile=str(self.age_key))
+        with self.assertRaises(subprocess.CalledProcessError):
+            fleet.unseal(sealed)
 
 
 if __name__ == "__main__":

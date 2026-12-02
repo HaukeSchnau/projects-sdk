@@ -40,8 +40,9 @@ A service belongs to the grant it is named after: grant `shop` holds `shop`, `sh
 
 The module enables PostgreSQL once a grant allows databases, and `postgresql.package` is then
 required, so the major version never follows `system.stateVersion` unnoticed. With sops-nix, the
-controller reads `sops.defaultSopsFile` and `sops.age.keyFile` unless `sopsFile` and `ageKeyFile`
-say otherwise.
+controller reads `sops.defaultSopsFile` and the host's key unless `sopsFile` and `sshKeyFile` or
+`ageKeyFile` say otherwise: `sops.age.sshKeyFile` when sops-nix has one, as sops-nix itself decrypts
+with that key alone, else `sops.age.keyFile`.
 
 ## The API
 
@@ -179,7 +180,7 @@ fleet delete <service>          delete it, with the same rule for its database a
 - State lives in `/var/lib/fleet/services/<name>/`: the active generation's spec with sealed
   secret values, the service's port, its owner and its recent deploys. Fences live in
   `/var/lib/fleet/fences/`, and the owners of kept databases in `/var/lib/fleet/kept/`. Secret
-  values are sealed with the host's age key (`ageKeyFile`). The controller runs with umask 0077,
+  values are sealed to the host's key (`sshKeyFile` or `ageKeyFile`). The controller runs with umask 0077,
   so its state, credentials and operator socket are root's alone.
 - At start, and every five minutes, the controller writes again what a boot empties from `/run`
   (credentials and drop-ins) and starts services that aren't running, except those `fleet stop`
@@ -208,7 +209,9 @@ fleet delete <service>          delete it, with the same rule for its database a
 revision whose health check fails and one whose process exits, keeps the old revision when
 `prepare` fails, checks the grant's refusals and owners, deletes a preview with its database and a
 service without it, checks isolation, shrinks a grant's capacity and revokes a permission through
-switches, stops and deletes as an operator, loses the age key, dumps, reboots, and prints `fleet
+switches, stops and deletes as an operator, loses its SSH host key, dumps, reboots, and prints `fleet
 status`. Its SOPS file is a path in the
-repository, as with sops-nix. `service-controller-unit` tests the grant checks and the
-controller's decisions against a stubbed systemd.
+repository, as with sops-nix, encrypted to the VM's SSH host key. `service-controller-unit` tests
+the grant checks and the controller's decisions against a stubbed systemd, and decrypting and
+sealing with an SSH host key and with an age key through the real sops and age.
+`service-controller-keys` checks which key the controller takes from sops-nix's options and its own.
