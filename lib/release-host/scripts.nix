@@ -690,8 +690,13 @@ let
               continue
             fi
             deadline="$(jq -c --arg task "$task" '.preDeployTasks[$task].deferDeadlineSec // null' "$candidate_release_plan")"
+            # The task learns how long a release has waited, so it can choose to stop waiting.
+            deferred_since=""
+            if [ -s "$deferred_file" ]; then
+              deferred_since="$(jq -r '.since // empty' "$deferred_file" 2>/dev/null)" || deferred_since=""
+            fi
             task_succeeded=true
-            task_output="$(${supervisor.runPreDeployTask} "$task" "$timeout")" || task_succeeded=false
+            task_output="$(${supervisor.runPreDeployTask} "$task" "$timeout" "$deferred_since")" || task_succeeded=false
             if [ -n "$task_output" ]; then
               printf '%s\n' "$task_output"
             fi
@@ -1020,6 +1025,9 @@ let
 
     task="$1"
     action="$(${pkgs.jq}/bin/jq -er --arg task "$task" '.preDeployTasks[$task].action' "$release_plan")"
+    if [ -n "''${2:-}" ]; then
+      export PROJECT_RELEASE_DEFERRED_SINCE="$2"
+    fi
     export PROJECT_RUNTIME_FILE="$runtime_manifest"
     export PROJECT_SECRETS_DIR="''${CREDENTIALS_DIRECTORY:-${runtimeDir}/secrets}"
     exec "$executable" "$action"
