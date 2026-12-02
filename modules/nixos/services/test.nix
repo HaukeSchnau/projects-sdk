@@ -93,13 +93,20 @@ let
     };
   };
 
-  # The two sops-nix options the controller defaults to, without sops-nix itself.
+  # The sops-nix options the controller defaults to, without sops-nix itself.
   sopsNix =
     { lib, ... }:
     {
       options.sops = {
         defaultSopsFile = lib.mkOption { type = lib.types.path; };
-        age.keyFile = lib.mkOption { type = lib.types.str; };
+        age.keyFile = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+        };
+        age.sshKeyFile = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+        };
       };
     };
 
@@ -149,14 +156,16 @@ pkgs.testers.runNixOSTest {
       virtualisation.additionalPaths = [ node ] ++ builtins.attrValues bundles;
       environment.systemPackages = [
         fleetPut
+        pkgs.age
         pkgs.curl
+        pkgs.jq
       ];
-      # As with sops-nix: the SOPS file is a path in the repository, the key a file on the host.
-      # The controller finds both through its defaults.
+      # As with sops-nix: the SOPS file is a path in the repository, the key the host's SSH key, a
+      # file on the host. The controller finds both through its defaults.
       sops.defaultSopsFile = ./test-secrets/secrets.yaml;
-      sops.age.keyFile = "/etc/fleet-test/key.txt";
-      environment.etc."fleet-test/key.txt" = {
-        source = ./test-secrets/key.txt;
+      sops.age.sshKeyFile = "/etc/fleet-test/ssh_host_ed25519_key";
+      environment.etc."fleet-test/ssh_host_ed25519_key" = {
+        source = ./test-secrets/ssh_host_ed25519_key;
         mode = "0400";
       };
       fleet.enable = true;
@@ -259,6 +268,11 @@ pkgs.testers.runNixOSTest {
         assert running["apiKey"] == "sealed-value" and running["smtpPassword"] == "from-sops", running
         machine.succeed("ps -o user:32= -p $(systemctl show --property=MainPID --value fleet-service@shop-beta.service) | grep -x fleet-shop-beta")
         assert "sealed-value" not in machine.succeed("cat /var/lib/fleet/services/shop-beta/generations/*.json")
+        # Sealed to the host's SSH key.
+        machine.succeed(
+            "jq -r .spec.secrets.API_KEY.sealed /var/lib/fleet/services/shop-beta/generations/*.json"
+            " | age --decrypt --identity /etc/fleet-test/ssh_host_ed25519_key | grep -qx sealed-value"
+        )
         routes = json.loads(machine.succeed("cat /var/lib/fleet/routes.json"))
         assert routes == [{"name": "shop-beta", "hostName": "beta.shop.example.net", "visibility": "public", "upstreamPort": 18300}], routes
 
@@ -425,12 +439,12 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a secret that can't be decrypted keeps the credentials the service has"):
         pid = main_pid()
-        machine.succeed("mv /etc/fleet-test/key.txt /root/key.txt")
+        machine.succeed("mv /etc/fleet-test/ssh_host_ed25519_key /root/key")
         restart_controller()
         machine.wait_until_succeeds("journalctl -u fleet-controller.service | grep -q 'shop-beta: keeps its credentials'")
         assert main_pid() == pid
         assert info()["smtpPassword"] == "from-sops"
-        machine.succeed("mv /root/key.txt /etc/fleet-test/key.txt")
+        machine.succeed("mv /root/key /etc/fleet-test/ssh_host_ed25519_key")
         restart_controller()
 
     with subtest("the databases are dumped"):

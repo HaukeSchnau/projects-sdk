@@ -489,6 +489,24 @@ def note_deploy(name: str, generation: int, revision: str, outcome: str, reason:
 # Secrets
 
 
+def identity() -> str:
+    """The host's key: its SSH host key, or an age key."""
+    return CONFIG["sshKeyFile"] or CONFIG["ageKeyFile"]
+
+
+def sops_environment() -> dict:
+    """sops' environment with the host's key alone. sops also takes keys from variables of its own, from
+    ~/.ssh and from its configuration directory below HOME, so those go."""
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith("SOPS_") and name not in ("GNUPGHOME", "XDG_CONFIG_HOME")
+    }
+    env["HOME"] = "/var/empty"
+    env["SOPS_AGE_SSH_PRIVATE_KEY_FILE" if CONFIG["sshKeyFile"] else "SOPS_AGE_KEY_FILE"] = identity()
+    return env
+
+
 def decrypt(key: str) -> str:
     if not CONFIG["sopsFile"]:
         raise Failed(f"{key} can't be read: this host has no SOPS file")
@@ -496,24 +514,25 @@ def decrypt(key: str) -> str:
     result = run(
         [CONFIG["bin"]["sops"], "--decrypt", "--extract", path, CONFIG["sopsFile"]],
         check=False,
-        env={**os.environ, "SOPS_AGE_KEY_FILE": CONFIG["ageKeyFile"]},
+        env=sops_environment(),
     )
     if result.returncode != 0:
         raise Failed(f"{key} can't be decrypted from this host's secrets")
     return result.stdout
 
 
-def recipient() -> str:
-    return run([CONFIG["bin"]["ageKeygen"], "-y", CONFIG["ageKeyFile"]]).stdout.split()[0]
-
-
 def seal(value: str) -> str:
-    """The value encrypted for this host's age key, which is how a spec keeps it at rest."""
-    return run([CONFIG["bin"]["age"], "--armor", "--recipient", recipient()], input=value).stdout
+    """The value encrypted for this host's key, which is how a spec keeps it at rest: its SSH host key, or
+    the first key of its age key file."""
+    if CONFIG["sshKeyFile"]:
+        to = ["--identity", CONFIG["sshKeyFile"]]
+    else:
+        to = ["--recipient", run([CONFIG["bin"]["ageKeygen"], "-y", CONFIG["ageKeyFile"]]).stdout.split()[0]]
+    return run([CONFIG["bin"]["age"], "--encrypt", "--armor", *to], input=value).stdout
 
 
 def unseal(text: str) -> str:
-    return run([CONFIG["bin"]["age"], "--decrypt", "--identity", CONFIG["ageKeyFile"]], input=text).stdout
+    return run([CONFIG["bin"]["age"], "--decrypt", "--identity", identity()], input=text).stdout
 
 
 def credentials_dir(name: str, generation: int) -> Path:
