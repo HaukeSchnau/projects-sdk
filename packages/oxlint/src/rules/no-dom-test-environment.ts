@@ -7,11 +7,16 @@ import { staticString } from "./internal/syntax.ts";
 
 const DOM_EMULATOR = /^(?:jsdom|happy-dom)(?:\/|$)/u;
 
+// `// @vitest-environment node` names the environment tests run in anyway, and emulates nothing.
+const ENVIRONMENT_COMMENT = /@vitest-environment(?:\s+(?<environment>\S+))?/u;
+
 /** A test runs where its code runs: Node for logic, a real browser for the DOM. */
 export const noDomTestEnvironment = defineRule({
   meta: {
     type: "problem",
-    docs: { description: "Reject per-file Vitest environments and DOM emulator imports." },
+    docs: {
+      description: "Reject per-file Vitest environments other than Node, and DOM emulator imports.",
+    },
     messages: {
       domEnvironment:
         "Set the test environment in the Vitest project config, not per file, and don't emulate the DOM. jsdom and happy-dom pass what a real browser fails, so DOM tests run in a browser as `*.browser.test.tsx`.",
@@ -28,11 +33,14 @@ export const noDomTestEnvironment = defineRule({
 
     return {
       Program() {
-        const index = context.sourceCode.text.indexOf("@vitest-environment");
+        for (const comment of context.sourceCode.getAllComments()) {
+          const match = ENVIRONMENT_COMMENT.exec(comment.value);
 
-        if (index !== -1) {
+          if (match === null || match.groups?.environment === "node") continue;
+
           context.report({
-            loc: context.sourceCode.getLocFromIndex(index),
+            // The comment's text starts after its `//` or `/*`.
+            loc: context.sourceCode.getLocFromIndex(comment.start + 2 + match.index),
             messageId: "domEnvironment",
           });
         }

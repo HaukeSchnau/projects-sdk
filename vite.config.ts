@@ -58,6 +58,14 @@ export default defineConfig({
         },
       },
       {
+        files: [`${fixtures}/allow-imports.ts`],
+        rules: {
+          "eslint/no-restricted-imports": Preset.base({ allowImports: ["zod", "prisma"] }).rules?.[
+            "eslint/no-restricted-imports"
+          ],
+        },
+      },
+      {
         // The preset says why it turns each rule off, as a repository's vite.config.ts does.
         files: ["packages/oxlint/src/Preset.ts", `${fixtures}/require-off-reason.ts`],
         rules: { "schnau/require-off-reason": "error" },

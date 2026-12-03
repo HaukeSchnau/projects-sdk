@@ -60,3 +60,19 @@ debugger;
  * dayName(3);
  */
 export const unclosed = dayName;
+
+// The importer keeps the spreadsheet's column order, because the school's other tools still read
+// the export it writes back, and they find each column by its position rather than its name.
+// Sorting the columns by name would break the timetable those tools print for the notice board.
+// The link below is the school's description of the format, which doesn't count as a line.
+// https://example.com/school/timetable-export-format
+export const exportColumns = columns;
+
+/* oxlint-disable-next-line schnau/no-low-value-comments -- fixture: a link doesn't make room for more prose */
+// The importer keeps the spreadsheet's column order, because the school's other tools still read
+// the export it writes back, and they find each column by its position rather than its name.
+// Sorting the columns by name would break the timetable those tools print for the notice board.
+// The format is the school's own, and it hasn't changed in years.
+// Nobody at the school knows who wrote it.
+// https://example.com/school/timetable-export-format
+export const importColumns = columns;
