@@ -21,8 +21,9 @@ const BARE_ISSUE_REFERENCE = /(?<![\w/&#-])#[1-9]\d{2,4}(?![\w-])/u;
 const CODE_SPAN = /`[^`]*`/gu;
 const FENCE = /^```/u;
 
-// Past this, the reason needs cutting, not more context.
+// Past this, the reason needs cutting, not more context. A line that is only a link doesn't count.
 const MAX_LINES = 4;
+const LINK_LINE = /^<?https?:\/\/\S+>?$/u;
 const LICENSE = /^!|@license|\bcopyright\b|\bSPDX-License-Identifier\b/iu;
 const JSDOC_TYPE = /^@(?:param|returns?|type|typedef)\s+\{/u;
 const EMPTY_JSDOC_TAG = /^@(?:param(?:\s+\[?[\w$.]+\]?)?|returns?)$/u;
@@ -56,7 +57,7 @@ const linesOf = (comment: Comment) =>
     .map((line) => line.replace(/^\s*\*?\s?/u, "").trim())
     .filter((line) => line !== "");
 
-/** The lines outside closed code fences. A fence that never closes hides nothing. */
+/** The lines outside closed code fences, links left out. A fence that never closes hides nothing. */
 function proseLines(lines: ReadonlyArray<string>): number {
   let count = 0;
   // The lines since a fence opened, the fence included, or null outside a fence.
@@ -65,7 +66,7 @@ function proseLines(lines: ReadonlyArray<string>): number {
   for (const line of lines) {
     if (fenced === null) {
       if (FENCE.test(line)) fenced = 1;
-      else count += 1;
+      else if (!LINK_LINE.test(line)) count += 1;
     } else {
       fenced = FENCE.test(line) ? null : fenced + 1;
     }

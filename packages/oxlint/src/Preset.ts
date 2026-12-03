@@ -19,6 +19,10 @@ const antiSlop = plugin("anti-slop", "./anti-slop/index");
 const antiSlopEffect = plugin("anti-slop-effect", "./anti-slop/effect/index");
 const schnau = plugin("schnau", "./plugin");
 
+// oxlint resolves a package specifier in an extended config from the repository, which installs
+// vite-plus itself.
+const vitePlus = { name: "vite-plus", specifier: "vite-plus/oxlint-plugin" };
+
 const errors = (rules: ReadonlyArray<string>) =>
   Object.fromEntries(rules.map((rule) => [rule, "error"] as const));
 
@@ -77,12 +81,37 @@ export const restrictedImports = {
   ],
 };
 
+/** `zod` names `zod`, `zod/v4` and `@zod/core`; `prisma` names `@prisma/client`. */
+const isOf = (specifier: string, library: string) =>
+  specifier === library ||
+  specifier.startsWith(`${library}/`) ||
+  specifier.startsWith(`@${library}/`);
+
+const restrictedImportsWithout = (libraries: ReadonlyArray<string>) => {
+  const restricted = (specifier: string) => !libraries.some((library) => isOf(specifier, library));
+
+  return {
+    paths: restrictedImports.paths.filter(({ name }) => restricted(name)),
+    patterns: restrictedImports.patterns
+      .map((pattern) => ({ ...pattern, group: pattern.group.filter(restricted) }))
+      .filter(({ group }) => group.length > 0),
+  };
+};
+
+/** Imports that bind nothing and load for their side effect: stylesheets and fonts. */
+const sideEffectImports = ["**/*.css", "@fontsource/**", "@fontsource-variable/**"];
+
 export interface BaseOptions {
   /**
    * Prefixes of the workspace's own packages, such as `"@stu/"`. `schnau/module-shape` checks imports
    * of them like relative imports.
    */
   readonly ownPackages?: ReadonlyArray<string>;
+  /**
+   * Libraries of `restrictedImports` the repository keeps, such as `["zod"]`. Each also allows its
+   * subpaths and its scope: `"prisma"` allows `@prisma/client`.
+   */
+  readonly allowImports?: ReadonlyArray<string>;
   readonly tests?: ReadonlyArray<string>;
   /** Files a framework reads a default export from, beyond configs, Alchemy stacks and Astro pages. */
   readonly defaultExports?: ReadonlyArray<string>;
@@ -96,7 +125,7 @@ export const base = (options: BaseOptions = {}): OxlintConfig => {
 
   return {
     plugins: ["eslint", "import", "node", "oxc", "typescript", "unicorn"],
-    jsPlugins: [antiSlop, schnau],
+    jsPlugins: [antiSlop, schnau, vitePlus],
     categories: {
       correctness: "error",
       perf: "error",
@@ -129,7 +158,12 @@ export const base = (options: BaseOptions = {}): OxlintConfig => {
         { cases: { kebabCase: true, pascalCase: true }, ignore: fileNameExceptions },
       ],
       "node/no-process-env": "error",
-      "eslint/no-restricted-imports": ["error", restrictedImports],
+      "eslint/no-restricted-imports": [
+        "error",
+        restrictedImportsWithout(options.allowImports ?? []),
+      ],
+      "import/no-unassigned-import": ["error", { allow: sideEffectImports }],
+      "vite-plus/prefer-vite-plus-imports": "error",
 
       "anti-slop/no-array-filter-map": "error",
       "anti-slop/no-chained-type-assertions": "error",
@@ -155,7 +189,7 @@ export const base = (options: BaseOptions = {}): OxlintConfig => {
       "schnau/no-file-kind-directories": "error",
       "schnau/no-json-stringify-equality": "error",
       "schnau/no-low-value-comments": "error",
-      "schnau/no-throwing-errors": "error",
+      "schnau/no-throwing-errors": ["error", { tests: testFiles }],
       "schnau/require-suppression-reason": "error",
 
       // `typescript/no-unsafe-type-assertion` already rejects narrowing casts, so a comment on a
@@ -419,9 +453,20 @@ export interface ExpoOptions {
   readonly routes?: ReadonlyArray<string>;
 }
 
-/** The part for an Expo app: Hermes, Metro and React Native. Use it with the React part. */
+/**
+ * The part for an Expo app: Hermes, Metro and React Native. Use it with the React part, after the
+ * base part.
+ */
 export const expo = (options: ExpoOptions): OxlintConfig => ({
   jsPlugins: [schnau],
+  rules: {
+    // Gesture Handler sets itself up when the entry file imports it, and Expo Router's entry
+    // registers the app.
+    "import/no-unassigned-import": [
+      "error",
+      { allow: [...sideEffectImports, "react-native-gesture-handler", "expo-router/entry"] },
+    ],
+  },
   overrides: [
     {
       files: [...options.files],
@@ -444,6 +489,16 @@ export const expo = (options: ExpoOptions): OxlintConfig => ({
         // functions.
         // https://oxc.rs/docs/guide/usage/linter/rules/react/capitalized-calls.html
         "react/capitalized-calls": "off",
+
+        // @expo/ui's SwiftUI and Material components take `role` as a prop of their own, such as a
+        // button's `role="destructive"`, which the rule reads as an ARIA role.
+        // https://oxc.rs/docs/guide/usage/linter/rules/jsx_a11y/aria-role.html
+        "jsx-a11y/aria-role": "off",
+
+        // React Native has no `<dialog>` or other HTML elements to prefer, so `role` is how a View
+        // says what it is.
+        // https://oxc.rs/docs/guide/usage/linter/rules/jsx_a11y/prefer-tag-over-role.html
+        "jsx-a11y/prefer-tag-over-role": "off",
       },
     },
     {

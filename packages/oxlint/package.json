@@ -1,6 +1,6 @@
 {
   "name": "@schnau/oxlint",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Shared oxlint preset for Vite+: the lint baseline, anti-slop, and rules for our TypeScript conventions",
   "license": "MIT",
   "files": [
