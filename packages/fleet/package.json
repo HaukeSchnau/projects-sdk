@@ -23,7 +23,7 @@
     "@types/node": "^24.0.0",
     "alchemy": "2.0.0-beta.83",
     "effect": "4.0.5",
-    "tsrs": "7.1.0-beta.tsrs4"
+    "tsrs": "7.1.0-beta.tsrs7"
   },
   "peerDependencies": {
     "alchemy": ">=2.0.0-beta.83",
