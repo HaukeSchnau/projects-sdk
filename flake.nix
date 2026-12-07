@@ -85,6 +85,10 @@
         system:
         let
           pkgs = import nixpkgs { inherit system; };
+          toolchain = self.lib.toolchain {
+            inherit pkgs;
+            root = ./.;
+          };
         in
         {
           default = pkgs.mkShell {
@@ -96,13 +100,13 @@
                 nixfmt
               ]
               # The TypeScript packages
-              ++ builtins.attrValues (self.lib.toolchain { inherit pkgs; });
+              ++ builtins.attrValues toolchain;
           };
           # Calder's npm release: `npm stage` needs the full Node's npm, which nodejs-slim leaves out.
           release = pkgs.mkShell {
             packages = [
               pkgs.nodejs_26
-              (self.lib.toolchain { inherit pkgs; }).pnpm
+              toolchain.pnpm
             ];
           };
         }
