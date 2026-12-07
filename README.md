@@ -13,7 +13,7 @@ NixOS and nix-darwin modules that run it.
 | `lib.projectFlake`, `lib.projectSource`           | The flake outputs a Project needs: `lib.project` and `packages.<system>.projectRelease` | [Project definition](docs/project-definition.md#flakenix) |
 | `lib.projectRuntime`                              | Release artifacts, the runtime context and release planning                             | [Project runtime](docs/project-runtime.md)                |
 | `devenvModules.project`                           | Process and task annotations for devenv, and the development contract they export       | [Project devenv](docs/project-devenv.md)                  |
-| `lib.toolchain`                                   | The Node and pnpm every TypeScript repository shares                                    | [Toolchain](docs/toolchain.md)                            |
+| `lib.toolchain`                                   | The Node every TypeScript repository shares, and the pnpm its `packageManager` names    | [Toolchain](docs/toolchain.md)                            |
 | `@schnau/fleet`                                   | Alchemy provider: `Fleet.Service` and `Fleet.Placement` against a host's grant          | [packages/fleet](packages/fleet/README.md)                |
 | `@schnau/tsconfig`                                | The base tsconfig, and `@schnau/tsconfig/effect` for Effect code                        | [packages/tsconfig](packages/tsconfig/README.md)          |
 | `@schnau/oxlint`                                  | The oxlint preset for Vite+: the lint baseline, anti-slop and our own rules             | [packages/oxlint](packages/oxlint/README.md)              |
