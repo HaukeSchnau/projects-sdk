@@ -30,18 +30,18 @@
     "prepack": "pnpm run build"
   },
   "dependencies": {
-    "@oxlint/plugins": "1.94.0"
+    "@oxlint/plugins": "1.97.0"
   },
   "devDependencies": {
-    "@effect/tsgo": "^0.74.1",
+    "@effect/tsgo": "^0.76.2",
     "@schnau/tsconfig": "workspace:*",
     "@types/node": "^24.0.0",
-    "tsrs": "7.1.0-beta.tsrs4",
-    "vite-plus": "^1.8.0"
+    "tsrs": "7.1.0-rc.1",
+    "vite-plus": "^1.10.0"
   },
   "peerDependencies": {
-    "@effect/tsgo": "^0.73.4 || ^0.74.0",
-    "vite-plus": "^1.8.0"
+    "@effect/tsgo": "^0.73.4 || ^0.74.0 || ^0.76.0",
+    "vite-plus": "^1.10.0"
   },
   "peerDependenciesMeta": {
     "@effect/tsgo": {
