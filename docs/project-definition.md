@@ -65,6 +65,11 @@ rules), `ociAuxiliaries` (digest-pinned containers), `preDeployTasks` with
 `dependsOn`, `failureMode`, `timeoutSec` and `deferDeadlineSec` (deferring
 tasks only), and `commands` for `project prod <command>`.
 
+A pre-deploy task with `failureMode = "defer"` defers the release by exiting
+75 (`EX_TEMPFAIL`), for example while the service is busy. Any other non-zero
+exit, a crash or a timeout, fails the update as with `"fail"`, so a broken
+release never waits out `deferDeadlineSec` and activates anyway.
+
 ## flake.nix
 
 ```nix

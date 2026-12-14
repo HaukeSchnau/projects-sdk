@@ -5,6 +5,10 @@ app's state files and the platform's commands for its update: `updateCommand` ru
 exits once it ends, `updateRunningCommand` exits 0 while an update runs. NixOS starts and inspects
 the app's update unit; nix-darwin runs the update script itself.
 
+`POST /deploy` answers once the request is queued: the update can wait for idle far longer than a
+client waits for an answer. Each app's worker runs its updates one at a time in the background,
+and `GET /status` reports whether one is queued or running and how the last one failed.
+
 Placements (placements.py) are served for the apps whose host registered a grant.
 """
 
@@ -70,7 +74,55 @@ def update_running(app):
     return subprocess.run(app["updateRunningCommand"], check=False, capture_output=True).returncode == 0
 
 
-def app_status(app):
+UPDATES = threading.Condition()
+# Per app, under UPDATES: whether a request waits for an update, and whether the worker runs one.
+WORKERS = {}
+
+
+def queue_update(name):
+    with UPDATES:
+        state = WORKERS.get(name)
+        if state is None:
+            state = WORKERS[name] = {"queued": False, "running": False}
+            threading.Thread(target=update_worker, args=(name, state), daemon=True).start()
+        state["queued"] = True
+        UPDATES.notify_all()
+
+
+def update_worker(name, state):
+    """Runs the app's update until no request waits: a request that arrives during a run gets one
+    more, which finds the newest request."""
+    app = APPS[name]
+    while True:
+        with UPDATES:
+            while not state["queued"]:
+                UPDATES.wait()
+            state["queued"] = False
+            state["running"] = True
+        try:
+            # An update that is already running, such as the periodic one, may have read the
+            # requests before this one, and the update script skips its run while another holds
+            # the lock.
+            while update_running(app):
+                time.sleep(1)
+            code = subprocess.run(app["updateCommand"], check=False).returncode
+            if code != 0:
+                print(f"update of {name} failed with exit code {code}", flush=True)
+        except Exception as error:  # noqa: BLE001 - the worker outlives a failed update
+            print(f"update of {name} failed: {error!r}", flush=True)
+        finally:
+            with UPDATES:
+                state["running"] = False
+
+
+def updating(name, app):
+    with UPDATES:
+        state = WORKERS.get(name)
+        busy = state is not None and (state["queued"] or state["running"])
+    return busy or update_running(app)
+
+
+def app_status(name, app):
     state_dir = os.path.dirname(app["requestedReleaseFile"])
     current = os.path.join(state_dir, "current")
     revision_file = os.path.join(state_dir, "current-revision")
@@ -97,7 +149,22 @@ def app_status(app):
         "since": since,
         "healthy": None if compatibility is None else bool(compatibility.get("compatible", True)),
         "deferred": deferred_status(state_dir, pending),
+        "updating": updating(name, app),
+        "lastFailure": last_failure(state_dir),
     }
+
+
+def last_failure(state_dir):
+    """The update script's record of its last run when that run failed; it removes the record
+    when the next run starts."""
+    try:
+        with open(os.path.join(state_dir, "failed.json"), "r", encoding="utf-8") as handle:
+            failed = json.load(handle)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return None
+    if not isinstance(failed, dict):
+        return None
+    return {key: failed.get(key) for key in ("revision", "exitCode", "at")}
 
 
 def deferred_status(state_dir, pending):
@@ -199,7 +266,7 @@ class Handler(BaseHTTPRequestHandler):
             if app is None:
                 self.send_json(404, {"error": "unknown app", "app": match.group(1)})
                 return
-            self.send_json(200, app_status(app))
+            self.send_json(200, app_status(match.group(1), app))
             return
         self.send_json(404, {"error": "not found"})
 
@@ -283,12 +350,6 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(409, {"error": "stale fence", "fence": newer})
                 return
 
-        # An update that is already running, such as a placement's redeploy, may have read the
-        # requests before this one: systemctl start would join it and answer with its result, and
-        # the update script skips its run while another holds the lock. Wait, then run this one.
-        while update_running(app):
-            time.sleep(1)
-
         if app["deliveryMode"] == "cache":
             if not revision or not store_path:
                 self.send_json(400, {"error": "cache delivery requires revision and storePath"})
@@ -312,24 +373,7 @@ class Handler(BaseHTTPRequestHandler):
                 handle.write(revision + "\n")
             os.replace(tmp_path, app["requestedRevisionFile"])
 
-        try:
-            subprocess.run(app["updateCommand"], check=True)
-        except subprocess.CalledProcessError as error:
-            compatibility = None
-            try:
-                with open(app["compatibilityFile"], "r", encoding="utf-8") as handle:
-                    compatibility = json.load(handle)
-            except (FileNotFoundError, json.JSONDecodeError):
-                pass
-            status = 409 if compatibility is not None and not compatibility.get("compatible", True) else 503
-            self.send_json(status, {
-                "accepted": False,
-                "app": app_name,
-                "exitCode": error.returncode,
-                "compatibility": compatibility,
-            })
-            return
-
+        queue_update(app_name)
         self.send_json(202, {
             "accepted": True,
             "app": app_name,

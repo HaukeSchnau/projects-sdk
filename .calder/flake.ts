@@ -15,6 +15,7 @@ export const flake = Flake.make({
     "projects-devenv-yaml",
     "projects-module",
     "release-host-deferral",
+    "release-host-pre-deploy",
     "release-host-webhook",
     "service-controller",
     "service-controller-unit",

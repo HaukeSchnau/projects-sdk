@@ -52,6 +52,8 @@ object {
     entryPoint
     // {
       dependsOn = nullable strings;
+      # "defer": exit 75 (EX_TEMPFAIL) keeps the release queued for a later update; any other
+      # non-zero exit, a timeout included, fails the update as with "fail".
       failureMode = nullable (
         types.enum [
           "fail"
@@ -59,7 +61,7 @@ object {
         ]
       );
       timeoutSec = nullable types.ints.positive;
-      # With failureMode "defer": activate anyway once the release has waited this long.
+      # With failureMode "defer": activate anyway once the task has deferred (exit 75) this long.
       deferDeadlineSec = nullable types.ints.positive;
     }
   );

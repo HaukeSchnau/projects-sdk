@@ -693,6 +693,8 @@ in
         touch $out
       '';
 
+  release-host-pre-deploy = import ./pre-deploy-test.nix { inherit pkgs self; };
+
   # A deferred release keeps the time its deferral started across newer releases, and activates
   # once its task's deadline has passed.
   release-host-deferral =

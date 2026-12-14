@@ -9,7 +9,7 @@ const shell = flake.devShells.default;
  * for x86_64-linux only, so they build for that system; every other check builds for the
  * controller's. Add a new VM test here.
  */
-const vmTests = new Set(["service-controller"]);
+const vmTests = new Set(["release-host-pre-deploy", "service-controller"]);
 const checks = Object.fromEntries(
   Object.entries(flake.checks).filter(([name]) => !vmTests.has(name)),
 );

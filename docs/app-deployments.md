@@ -155,20 +155,23 @@ Schema v2 service Releases may declare `preDeployTasks`. The updater runs their
 acyclic dependency graph from a GC-rooted candidate artifact and candidate
 Runtime Context before it changes `current`. Each task has its own timeout and
 receives only its declared systemd credentials. A failed task leaves the active
-artifact, Runtime Context, and service untouched. Tasks with
-`failureMode = "defer"` also leave the requested Release queued and report a
-successful reconciliation, so the update timer can retry a safe cutover later.
-What the deferring task printed is kept in `deferred.json` as the reason the
-Release waits, which `GET /status/<app>` and `project-release-status` report
-while that Release is still the pending one.
+artifact, Runtime Context, and service untouched, and fails the update. A task
+with `failureMode = "defer"` defers the Release by exiting 75 (`EX_TEMPFAIL`):
+the requested Release stays queued and the update succeeds, so the update timer
+can retry a safe cutover later. Any other non-zero exit of a deferring task,
+such as a crash or its timeout, fails the update like a failing task, so a
+broken Release can't wait out its deadline. What the deferring task printed is
+kept in `deferred.json` as the reason the Release waits, which
+`GET /status/<app>` and `project-release-status` report while that Release is
+still the pending one.
 
 A deferring task can set `deferDeadlineSec` so that it can't hold Releases
 back indefinitely. `deferred.json` also records `since`, when the host first
 deferred a pending Release. A newer pending Release keeps that time, so a
 stream of merges can't push the deadline out. Once `since` is older than the
-deadline, the updater logs `pre-deploy task <task> deferred since <time>,
-deadline of <seconds> s reached, activating anyway` and continues as if the
-task had succeeded. The record is removed once the tasks let a Release
+deadline, a task that defers again makes the updater log `pre-deploy task
+<task> deferred since <time>, deadline of <seconds> s reached, activating
+anyway` and continue as if the task had succeeded. The record is removed once the tasks let a Release
 through, even if its activation or health check then fails, and when no
 Release waits any more. The next deferral starts the clock again, so a broken
 Release doesn't restart a busy service on every retry.
@@ -296,13 +299,21 @@ The webhook's API is the same on both:
 - `GET /health` answers `{"ok": true, "apps": [...], "system": "<Nix system>"}` without a token.
 - `GET /status/<app>` reports the active, previous and pending revisions, and with `deferred`
   the pre-deploy task that last deferred the pending one, what it printed, and `since` when
-  Releases have waited.
+  Releases have waited. `updating` is true while an update is queued or running, and
+  `lastFailure` is `{"revision", "exitCode", "at"}` when the last update failed, or null. The
+  update writes that record to `failed.json` in the app's state directory, whichever way it
+  started, and removes it when the next one starts.
 - `POST /preflight/<app>` with `{"descriptor": ...}` answers 200 for a compatible descriptor and
   409 for an incompatible one.
 - `POST /deploy/<app>` with `{"revision", "storePath", "source", "fence"}` queues the release
-  and runs the update. 202 means it was activated, or deferred by a pre-deploy task such as one
-  that waits for idle; the queued request then waits for the periodic update. 409 answers an
-  incompatible release or a stale fence, 503 a failed update and 400 bad input.
+  and answers 202 `{"accepted": true, "app", "revision", "storePath"}` at once, before the update
+  runs: a pre-deploy task that waits for idle can take far longer than a client should wait. The
+  webhook runs the app's updates one at a time in the background, after any update the host
+  started itself. A request that arrives during a run gets one more run, which takes the newest
+  request. 409 answers a stale fence and 400 bad input. A client learns the outcome from
+  `/status`: once `updating` is false, `revision` is the released one when it activated,
+  `deferred` names the task that holds it back, and `lastFailure` says how the update failed.
+  A deferred or failed release stays pending, and the periodic update retries it.
 
 Every request but `/health` needs `Authorization: Bearer <token>`, read from the token file on
 each request.
