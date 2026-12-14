@@ -159,17 +159,20 @@ const closingBrace = (text: string, open: number) => {
 /** Where the object literal between `open` and `close` names `key` itself, and where its value starts. */
 const topLevelKey = (text: string, open: number, close: number, key: string) => {
   let found: { value: number } | undefined;
+  // The last character outside strings and comments, so a comment between `,` and the key is skipped.
+  let before = "";
   scan(text, open, (i, depth) => {
     if (i >= close) return true;
     const match = new RegExp(`^(["']?)${key}\\1\\s*:\\s*`).exec(text.slice(i, close));
-    // A property starts right after `{` or `,`; anywhere else the name is an expression.
-    const before = /\S(?=\s*$)/.exec(text.slice(open, i))?.[0];
 
+    // A property starts right after `{` or `,`; anywhere else the name is an expression.
     if (depth === 1 && match !== null && (before === "{" || before === ",")) {
       found = { value: i + match[0].length };
 
       return true;
     }
+
+    if (/\S/.test(text[i] ?? "")) before = text[i] ?? "";
 
     return false;
   });
