@@ -86,11 +86,15 @@ them.
 
 ### bunConfigHook
 
-`bunConfigHook` reads `bunDeps`, the cache. It runs
+`bunConfigHook` copies `bunDeps`, the cache, to a writable directory, because Bun writes the
+packages it patches (`patchedDependencies`) into its cache. It runs
 `bun install --frozen-lockfile --offline --ignore-scripts --backend=copyfile` with the flags in
 `bunInstallFlags`, such as `[ "--production" ]` to leave out `devDependencies`. It then points the
-`#!/usr/bin/env node` lines in `node_modules` at the `node` on `PATH`. It runs after the configure
-phase, so a release that sets `dontConfigure` gets no `node_modules`.
+`#!/usr/bin/env node` lines in `node_modules` at the `node` on `PATH`. The hook brings only Bun, so a
+release that runs package bins in its build puts the toolchain's `nodejs` or `node` in
+`nativeBuildInputs`. Without one the lines stay as they are, and the sandbox has no
+`/usr/bin/env`. The hook runs after the configure phase, so a release that sets `dontConfigure`
+gets no `node_modules`.
 
 The hook exports `BUN_INSTALL_CACHE_DIR`, so a later `bun install --offline` in the build reads the
 same cache. A second install doesn't remove packages that the first one installed. To build with

@@ -8,8 +8,10 @@ bunConfigHook() {
         exit 1
     fi
 
+    # Bun writes the packages it patches into its cache, so it gets a writable copy of the store's.
     # A later `bun install --offline` in the build, such as a production install, reads it too.
-    export BUN_INSTALL_CACHE_DIR=$bunDeps
+    export BUN_INSTALL_CACHE_DIR=$TMPDIR/bun-cache
+    cp -r --no-preserve=mode "$bunDeps" "$BUN_INSTALL_CACHE_DIR"
 
     local -a flagsArray
     concatTo flagsArray bunInstallFlags

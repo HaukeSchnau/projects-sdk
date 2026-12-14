@@ -29,6 +29,8 @@ stdenvNoCC.mkDerivation {
   buildPhase = ''
     runHook preBuild
     export HOME=$TMPDIR
+    # A workspace whose packages are all local fetches nothing, and Bun creates no cache.
+    mkdir -p $out
     BUN_INSTALL_CACHE_DIR=$out bun install --frozen-lockfile --ignore-scripts --no-progress \
       --os=${lib.escapeShellArg os} --cpu=${lib.escapeShellArg cpu} --backend=copyfile
     # Bun indexes its cache with absolute symlinks into it, which would tie the hash to the path. An

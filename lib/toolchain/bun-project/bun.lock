@@ -9,6 +9,9 @@
       },
     },
   },
+  "patchedDependencies": {
+    "semver@7.7.2": "patches/semver@7.7.2.patch",
+  },
   "packages": {
     "semver": ["semver@7.7.2", "", { "bin": { "semver": "bin/semver.js" } }, "sha512-RF0Fw+rO5AMf9MAyaRXI4AV0Ulj5lMHqVxxdSgiVbixSCXoEmmX/jk0CuJw4+3SqroYO9VoUh+HcuJivvtJemA=="],
   }
