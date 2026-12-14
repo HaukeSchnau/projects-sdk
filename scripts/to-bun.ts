@@ -11,6 +11,9 @@ interface Manifest {
   scripts?: Record<string, string>;
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
+  optionalDependencies?: Record<string, string>;
+  peerDependencies?: Record<string, string>;
+  overrides?: Record<string, string>;
   imports?: Record<string, string | { [condition: string]: Json }>;
   workspaces?:
     | string[]
@@ -65,6 +68,18 @@ const leftover = (heading: string, line: string) => {
   report.set(heading, [...(report.get(heading) ?? []), line]);
 };
 
+const printReport = () => {
+  console.log(`\nLeftovers for ${repo}:`);
+
+  if (report.size === 0) console.log("  none");
+
+  for (const [heading, lines] of report) {
+    console.log(`\n${heading}:`);
+
+    for (const line of lines) console.log(`  ${line}`);
+  }
+};
+
 const rel = (path: string) => relative(repo, path) || ".";
 const read = (path: string) => readFileSync(path, "utf8");
 const readManifest = (path: string): Manifest => JSON.parse(read(path));
@@ -72,7 +87,7 @@ const readManifest = (path: string): Manifest => JSON.parse(read(path));
 const writeManifest = (path: string, manifest: Manifest) =>
   writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
 
-/** Runs `cmd` in `cwd`, then `after`, and exits when `cmd` failed. */
+/** Runs `cmd` in `cwd`, then `after`, and exits with the report so far when `cmd` failed. */
 const run = (cmd: string[], cwd: string, after = () => {}) => {
   console.log(`$ (cd ${rel(cwd)} && ${cmd.join(" ")})`);
   const result = Bun.spawnSync(cmd, { cwd, stdio: ["inherit", "inherit", "inherit"] });
@@ -80,6 +95,7 @@ const run = (cmd: string[], cwd: string, after = () => {}) => {
 
   if (result.exitCode !== 0) {
     console.error(`${cmd.join(" ")} exited with ${result.exitCode}`);
+    printReport();
     process.exit(1);
   }
 };
@@ -212,6 +228,51 @@ const withoutRootLinks = (lockText: string) => {
   return kept.join("\n");
 };
 
+const dependencyFields = [
+  "dependencies",
+  "devDependencies",
+  "optionalDependencies",
+  "peerDependencies",
+] as const;
+
+/**
+ * Replaces `catalog:` ranges, in the dependencies and the overrides, with the catalog's own, and
+ * drops the catalog once none is left.
+ */
+const inlineCatalog = (manifest: Manifest, path: string) => {
+  const { catalog = {}, catalogs = {} } = workspaceField(manifest);
+  let unresolved = false;
+
+  const inline = (ranges: Record<string, string> = {}, nameOf = (key: string) => key) => {
+    for (const [key, range] of Object.entries(ranges)) {
+      const catalogName = /^catalog:(.*)$/.exec(range)?.[1];
+
+      if (catalogName === undefined) continue;
+
+      const name = nameOf(key);
+
+      const value =
+        catalogName === "" || catalogName === "default"
+          ? catalog[name]
+          : catalogs[catalogName]?.[name];
+
+      if (value === undefined) {
+        leftover("catalog: ranges with no catalog entry", `${rel(path)}: ${key}: ${range}`);
+        unresolved = true;
+      } else {
+        ranges[key] = value;
+      }
+    }
+  };
+
+  for (const field of dependencyFields) inline(manifest[field]);
+
+  // An override's key is a selector, such as `vite@*` or `a>b@1`; the catalog has the bare name.
+  inline(manifest.overrides, (key) => /^(@?[^@]+)/.exec(key.split(">").at(-1) ?? key)?.[1] ?? key);
+
+  if (!unresolved) delete manifest.workspaces;
+};
+
 const edited = new Set<Manifest>();
 let repoNeedsNode = false;
 
@@ -254,6 +315,17 @@ const migrateRoot = async (root: string) => {
   }
 
   const rootManifest = readManifest(manifestPath);
+
+  // `bun pm migrate` writes a catalog for a single package too, and the conventions use `catalog:`
+  // only in monorepos.
+  if (
+    rootManifest.workspaces !== undefined &&
+    (workspacePatterns(rootManifest) ?? []).length === 0
+  ) {
+    inlineCatalog(rootManifest, manifestPath);
+    edited.add(rootManifest);
+  }
+
   const dirs = workspaceDirs(root, rootManifest);
 
   const bunfig = join(root, "bunfig.toml");
@@ -326,6 +398,23 @@ const migrateRoot = async (root: string) => {
     for (const [script, command] of Object.entries(manifest.scripts ?? {})) {
       if (/\bpnpm\b/.test(command)) {
         leftover("Scripts that call pnpm", `${rel(path)}: ${script}: ${command}`);
+      }
+
+      if (/(^|[\s;&|(])node\s/.test(command)) {
+        leftover("Scripts that run node", `${rel(path)}: ${script}: ${command}`);
+      }
+
+      if (
+        script === "prepare" &&
+        /\beffect-tsgo patch\b/.test(command) &&
+        !command.includes("--no-typescript") &&
+        !has(manifest, "typescript") &&
+        !has(rootManifest, "typescript")
+      ) {
+        leftover(
+          "prepare scripts to give --no-typescript (no typescript dependency to patch, so bun install fails)",
+          `${rel(path)}: ${script}: ${command}`,
+        );
       }
     }
 
@@ -415,6 +504,12 @@ const migrateRoot = async (root: string) => {
   }
 
   if (edited.has(rootManifest)) writeManifest(manifestPath, rootManifest);
+
+  // pnpm's node_modules/.pnpm survives `bun install`, and vitest went on resolving stale packages
+  // from it.
+  if (existsSync(join(root, "node_modules/.pnpm"))) {
+    for (const dir of dirs) rmSync(join(dir, "node_modules"), { recursive: true, force: true });
+  }
 
   // `bun pm migrate` leaves bun.lock behind the overrides it copies, and the edits above add
   // @types/bun. Without this install a frozen one fails with "overrides in package.json changed
@@ -612,6 +707,19 @@ if (unformatted.length > 0) {
 // Every tracked text file, after the edits above, for what only a person can move.
 const mentions = new Map<string, number[]>();
 
+/** The `effect@<version>` in the bun.lock of the root that holds `path`. */
+const lockedEffect = (path: string) => {
+  const root = roots
+    .filter((r) => path.startsWith(`${r}/`))
+    .reduce((a, b) => (b.length > a.length ? b : a), repo);
+
+  const lockfile = join(root, "bun.lock");
+
+  if (!existsSync(lockfile)) return "no bun.lock";
+
+  return /^\s*"effect": \["(effect@[^"]+)"/m.exec(read(lockfile))?.[1] ?? "no effect in bun.lock";
+};
+
 for (const file of git("ls-files")) {
   const path = join(repo, file);
 
@@ -625,8 +733,24 @@ for (const file of git("ls-files")) {
     .forEach((line, i) => {
       const at = `${file}:${i + 1}`;
 
-      if (/\b(fetchPnpmDeps|pnpmConfigHook)\b/.test(line)) {
-        leftover("fetchPnpmDeps and pnpmConfigHook call sites", `${at}: ${line.trim()}`);
+      const own = !notOwn.test(file);
+
+      if (own && i === 0 && /^#!.*\bnode\b/.test(line)) {
+        leftover("Shebangs that run node", `${at}: ${line.trim()}`);
+      } else if (
+        own &&
+        /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(file) &&
+        /["']@effect\/platform-node(\/[^"']*)?["']/.test(line)
+      ) {
+        leftover(
+          "@effect/platform-node imports (add @effect/platform-bun at the effect version bun.lock has; the newest platform-bun can want a newer effect)",
+          `${at}: ${line.trim()} (${lockedEffect(path)})`,
+        );
+      } else if (file.endsWith(".nix") && /\b(fetchPnpmDeps|pnpmConfigHook)\b/.test(line)) {
+        leftover(
+          'fetchPnpmDeps and pnpmConfigHook call sites (use fetchBunDeps with os = "*"; cpu = "*" for one hash on every system, and bunConfigHook: projects-sdk docs/toolchain.md, "A Bun project\'s release")',
+          `${at}: ${line.trim()}`,
+        );
       } else if (file.endsWith(".nix") && /pnpm-(lock|workspace)\.yaml/.test(line)) {
         leftover("Nix files that name pnpm files", `${at}: ${line.trim()}`);
       } else if (
@@ -634,7 +758,10 @@ for (const file of git("ls-files")) {
         /make(Binary)?Wrapper/.test(line) &&
         /\bnode(js[\w-]*)?\b/.test(line)
       ) {
-        leftover("makeWrapper lines that use node", `${at}: ${line.trim()}`);
+        leftover(
+          "makeWrapper lines that use node (wrap `bun --config=/dev/null --no-env-file <entry>`, or Bun loads the caller's bunfig.toml and .env)",
+          `${at}: ${line.trim()}`,
+        );
       } else if (/\bpnpm/i.test(line)) {
         mentions.set(file, [...(mentions.get(file) ?? []), i + 1]);
       }
@@ -656,12 +783,4 @@ for (const file of tsconfigsOutsidePackages) {
   leftover("tsconfig.json outside a package root (types not touched)", file);
 }
 
-console.log(`\nLeftovers for ${repo}:`);
-
-if (report.size === 0) console.log("  none");
-
-for (const [heading, lines] of report) {
-  console.log(`\n${heading}:`);
-
-  for (const line of lines) console.log(`  ${line}`);
-}
+printReport();

@@ -6,16 +6,21 @@ Moves one repository from pnpm to Bun, so each repository's pull request makes t
 edits and review covers only what the script reports. The target is the TypeScript conventions in
 fleet's `typescript-conventions` skill.
 
-Run it from the repository's dev shell, which provides `bun` and the `node` that `vp` needs:
+Run it with a Bun and a Node from outside the repository's dev shell. The script formats with
+`vp`, which needs Node:
 
 ```sh
-bun <projects-sdk>/scripts/to-bun.ts <repo-dir>
+nix shell nixpkgs#bun nixpkgs#nodejs -c bun <projects-sdk>/scripts/to-bun.ts <repo-dir>
 ```
+
+The repository's own dev shell breaks once the script drops `packageManager`: an SDK older than
+v0.7.0 throws on a `package.json` without an exact pnpm version until the pins in the report move.
 
 The script has no dependencies, so any checkout of projects-sdk runs it without an install. It
 handles the repository root and every other directory with its own lockfile, such as a `deploy/`
 stack, and skips lockfiles under `.repos/`, `fixtures/` and `examples/`. It prints those roots
-first. A second run changes nothing, and a run that stopped at a failed `bun install` can run again.
+first. A second run changes nothing, and a run that stopped at a failed `bun install` prints the
+report so far and can run again.
 
 The result needs two things the repository's pins name:
 
@@ -29,7 +34,9 @@ In each lockfile directory it:
 1. Runs `bun pm migrate`, which copies workspaces, catalog, overrides and patches into
    `package.json`, and drops `packageManager`. Bun's migration can't carry a
    workspace's link to the root package (oven-sh/bun#23026), so it migrates without those links
-   and `bun install` adds them back.
+   and `bun install` adds them back. In a repository without workspace packages, it puts each
+   catalog range into the dependency or override that names it and drops the `workspaces` block,
+   because the conventions use `catalog:` only in monorepos.
 2. Writes `bunfig.toml` with a one-day `minimumReleaseAge`, excluding `@schnau/tsconfig`,
    `@schnau/oxlint` and the `minimumReleaseAgeExclude` entries that Bun accepts.
 3. Sets `trustedDependencies` to the package names that `allowBuilds` sets to `true`, or to `[]`.
@@ -37,8 +44,10 @@ In each lockfile directory it:
 4. Mirrors the package's `#/*` import into tsconfig `paths`, and adds `"bun"` to `types` and
    `@types/bun` to the devDependencies of each package except Expo apps. It leaves an explicit
    `types: []` alone and reports it.
-5. Runs `bun install`, so `bun.lock` matches the overrides, then deletes `pnpm-lock.yaml` and
-   `pnpm-workspace.yaml`. Without the install, a frozen one fails.
+5. Deletes each package's `node_modules` when the root has pnpm's `node_modules/.pnpm`, which
+   `bun install` would keep and vitest would resolve stale packages from. Then it runs `bun install`,
+   so `bun.lock` matches the overrides, and deletes `pnpm-lock.yaml` and `pnpm-workspace.yaml`.
+   Without the install, a frozen one fails.
 
 Then it:
 
@@ -53,6 +62,17 @@ Then it:
 - Formats every JSON, TOML and TypeScript file it changed with `vp fmt`.
 
 It ends with a report of what it couldn't map: pnpm settings with no Bun equivalent, comments lost
-with `pnpm-workspace.yaml`, the pins to move, `fetchPnpmDeps` call sites, Nix files and scripts that
-use pnpm or node, and every other mention of pnpm. Work through the report by hand, then run
-`bun run check`.
+with `pnpm-workspace.yaml`, the pins to move, Nix files and scripts that use pnpm or node, and
+every other mention of pnpm. Some entries come with the usual fix:
+
+- A `fetchPnpmDeps` call site: `fetchBunDeps` with `os = "*"; cpu = "*"`, so one hash serves every
+  system, and `bunConfigHook`, as in [docs/toolchain.md](../docs/toolchain.md#a-bun-projects-release).
+- A `makeWrapper` that runs node: `bun --config=/dev/null --no-env-file <entry>`, because Bun
+  otherwise loads the `bunfig.toml` and `.env` of the directory the command runs in.
+- An `@effect/platform-node` import: `@effect/platform-bun` at the `effect` version that `bun.lock`
+  has, which the entry names. The newest platform-bun can want a newer effect.
+- A `prepare` that runs `effect-tsgo patch` without `--no-typescript` in a package with no
+  `typescript` dependency. Its `bun install` fails until the flag is there.
+
+It also lists `#!/usr/bin/env node` shebangs and `node` in package.json scripts, but not prose.
+Work through the report by hand, then run `bun run check`.
