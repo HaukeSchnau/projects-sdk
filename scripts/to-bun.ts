@@ -116,6 +116,8 @@ const scan = (text: string, from: number, visit: (index: number, depth: number) 
     const c = text[i];
 
     if (c === '"' || c === "'" || c === "`") {
+      if (visit(i, depth)) return;
+
       for (i++; i < text.length && text[i] !== c; i++) if (text[i] === "\\") i++;
       continue;
     }
@@ -159,9 +161,11 @@ const topLevelKey = (text: string, open: number, close: number, key: string) => 
   let found: { value: number } | undefined;
   scan(text, open, (i, depth) => {
     if (i >= close) return true;
-    const match = new RegExp(`^${key}\\s*:\\s*`).exec(text.slice(i, close));
+    const match = new RegExp(`^(["']?)${key}\\1\\s*:\\s*`).exec(text.slice(i, close));
+    // A property starts right after `{` or `,`; anywhere else the name is an expression.
+    const before = /\S(?=\s*$)/.exec(text.slice(open, i))?.[0];
 
-    if (depth === 1 && match !== null && /[{,\s]/.test(text[i - 1] ?? "")) {
+    if (depth === 1 && match !== null && (before === "{" || before === ",")) {
       found = { value: i + match[0].length };
 
       return true;
@@ -732,19 +736,16 @@ if (existsSync(ciPath)) {
 
   // The store builds install themselves, with pnpm unless they're told (calder#249). Later calls
   // first, so the earlier ones' offsets stay valid.
-  const storeBuilds = [...rewritten.matchAll(/Expo\.(testflight|playInternal)\(\{/g)].toReversed();
-  const outcomes: Array<[string, string]> = [];
+  const storeBuild = /Expo\.(testflight|playInternal)\(\s*/g;
+  const byHand = 'Expo store builds to give packageManager: "bun" by hand (needs calder#249)';
+  const outcomes: string[] = [];
 
-  for (const m of storeBuilds) {
-    const open = m.index + m[0].length - 1;
-    const close = closingBrace(rewritten, open);
-    const where = `${rel(ciPath)}:${lineOf(rewritten, m.index)}: Expo.${m[1]}`;
+  for (const m of [...rewritten.matchAll(storeBuild)].toReversed()) {
+    const open = m.index + m[0].length;
+    const close = rewritten[open] === "{" ? closingBrace(rewritten, open) : undefined;
 
     if (close === undefined) {
-      outcomes.push([
-        'Expo store builds to give packageManager: "bun" by hand (needs calder#249)',
-        where,
-      ]);
+      outcomes.push(byHand);
       continue;
     }
 
@@ -758,21 +759,26 @@ if (existsSync(ciPath)) {
         : ` packageManager: "bun",${space === "" ? " " : ""}`;
 
       rewritten = rewritten.slice(0, open + 1) + insert + rewritten.slice(open + 1);
-      outcomes.push(['Expo store builds given packageManager: "bun" (needs calder#249)', where]);
+      outcomes.push('Expo store builds given packageManager: "bun" (needs calder#249)');
     } else if (/^["']bun["']/.test(rewritten.slice(key.value))) {
-      outcomes.push(['Expo store builds given packageManager: "bun" (needs calder#249)', where]);
+      outcomes.push('Expo store builds given packageManager: "bun" (needs calder#249)');
     } else if (/^["']pnpm["']/.test(rewritten.slice(key.value))) {
       rewritten = `${rewritten.slice(0, key.value)}"bun"${rewritten.slice(key.value + 6)}`;
-      outcomes.push(['Expo store builds switched from packageManager: "pnpm" to "bun"', where]);
+      outcomes.push('Expo store builds switched from packageManager: "pnpm" to "bun"');
     } else {
-      outcomes.push([
-        'Expo store builds to give packageManager: "bun" by hand (needs calder#249)',
-        where,
-      ]);
+      outcomes.push(byHand);
     }
   }
 
-  for (const [heading, line] of outcomes.toReversed()) leftover(heading, line);
+  // Report each call where it stands after the edits.
+  const finalCalls = [...rewritten.matchAll(storeBuild)];
+
+  outcomes.toReversed().forEach((heading, n) => {
+    const m = finalCalls[n];
+
+    if (m !== undefined)
+      leftover(heading, `${rel(ciPath)}:${lineOf(rewritten, m.index)}: Expo.${m[1]}`);
+  });
 
   if (rewritten !== text) {
     writeFileSync(ciPath, rewritten);
