@@ -6,7 +6,10 @@ let
   toolchain = args: import ../toolchain.nix ({ inherit pkgs; } // args);
   names = args: toString (builtins.attrNames (toolchain args));
   root = ./bun-project;
-  bunProjectTools = toolchain { inherit root; };
+  bunProjectTools = toolchain {
+    inherit root;
+    realNode = false;
+  };
   fetchBunDeps = pkgs.callPackage ../fetch-bun-deps.nix { };
   bunConfigHook = pkgs.callPackage ../bun-config-hook.nix { };
 in
@@ -16,9 +19,9 @@ in
     src = root;
     pnpmProject = names { root = ../..; };
     bunProject = names { inherit root; };
-    bunProjectWithNode = names {
+    bunProjectWithBunAsNode = names {
       inherit root;
-      realNode = true;
+      realNode = false;
     };
     bunDeps = fetchBunDeps {
       pname = "toolchain-fixture";
@@ -29,8 +32,8 @@ in
     nativeBuildInputs = builtins.attrValues bunProjectTools ++ [ bunConfigHook ];
     buildPhase = ''
       [ "$pnpmProject" = "nodejs pnpm" ]
-      [ "$bunProject" = "bun node" ]
-      [ "$bunProjectWithNode" = "bun nodejs" ]
+      [ "$bunProject" = "bun nodejs" ]
+      [ "$bunProjectWithBunAsNode" = "bun node" ]
       [ "$(node -e 'console.log(typeof Bun)')" = object ]
       [ "$(node_modules/.bin/semver 1.2.3)" = 1.2.3 ]
       head -1 node_modules/semver/bin/semver.js | grep -q '^#!/nix/store/.*-node-bun-.*/bin/node$'
