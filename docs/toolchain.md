@@ -160,13 +160,15 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     mkdir -p $out/lib/ug-export $out/bin
     cp -a package.json tsconfig.json node_modules src $out/lib/ug-export/
     makeWrapper ${lib.getExe toolchain.bun} $out/bin/ug-export \
-      --add-flags $out/lib/ug-export/src/main.ts
+      --add-flags "--config=/dev/null --no-env-file $out/lib/ug-export/src/main.ts"
     runHook postInstall
   '';
 })
 ```
 
-The release ships `tsconfig.json`, because Bun reads the `#/` import mapping from its `paths`.
+The release ships `tsconfig.json`, because Bun reads the `#/` import mapping from its `paths`. The
+wrapper passes `--config=/dev/null --no-env-file`, because Bun otherwise reads the `bunfig.toml` and
+`.env` of the directory the program runs in, including another project's preloads.
 
 ## pnpm projects
 
