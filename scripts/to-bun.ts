@@ -1,17 +1,17 @@
 // Moves one repository from pnpm to Bun: `bun scripts/to-bun.ts <repo-dir>`. See scripts/README.md.
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, posix, relative, resolve } from "node:path";
 
 type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 
 interface Manifest {
   [field: string]: Json | undefined;
+  name?: string;
   private?: boolean;
   scripts?: Record<string, string>;
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
-  imports?: Record<string, Json>;
-  engines?: Record<string, string>;
+  imports?: Record<string, string | { [condition: string]: Json }>;
   workspaces?:
     | string[]
     | {
@@ -36,18 +36,14 @@ const workspaceField = (m: Manifest) => (Array.isArray(m.workspaces) ? {} : (m.w
 const workspacePatterns = (m: Manifest) =>
   Array.isArray(m.workspaces) ? m.workspaces : m.workspaces?.packages;
 
-// Settings that `bun pm migrate` copies into package.json, and where it puts them.
-const migrated = {
-  packages: workspacePatterns,
-  catalog: (m: Manifest) => workspaceField(m).catalog,
-  catalogs: (m: Manifest) => workspaceField(m).catalogs,
-  overrides: (m: Manifest) => m["overrides"],
-  patchedDependencies: (m: Manifest) => m["patchedDependencies"],
-};
-
-// Settings this script maps, and pnpm's own guard, which means nothing to Bun.
+// Settings that `bun pm migrate` copies or this script maps, and pnpm's own guard, which means
+// nothing to Bun.
 const handled = new Set([
-  ...Object.keys(migrated),
+  "packages",
+  "catalog",
+  "catalogs",
+  "overrides",
+  "patchedDependencies",
   "allowBuilds",
   "onlyBuiltDependencies",
   "minimumReleaseAgeExclude",
@@ -76,9 +72,11 @@ const readManifest = (path: string): Manifest => JSON.parse(read(path));
 const writeManifest = (path: string, manifest: Manifest) =>
   writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
 
-const run = (cmd: string[], cwd: string) => {
+/** Runs `cmd` in `cwd`, then `after`, and exits when `cmd` failed. */
+const run = (cmd: string[], cwd: string, after = () => {}) => {
   console.log(`$ (cd ${rel(cwd)} && ${cmd.join(" ")})`);
   const result = Bun.spawnSync(cmd, { cwd, stdio: ["inherit", "inherit", "inherit"] });
+  after();
 
   if (result.exitCode !== 0) {
     console.error(`${cmd.join(" ")} exited with ${result.exitCode}`);
@@ -92,17 +90,22 @@ const git = (...args: string[]) =>
     .split("\n")
     .filter((line) => line !== "");
 
+const lineOf = (text: string, index: number) => text.slice(0, index).split("\n").length;
+
 // Tracked and untracked files that git doesn't ignore, so node_modules never counts.
 const files = git("ls-files", "--cached", "--others", "--exclude-standard").filter((file) =>
   existsSync(join(repo, file)),
 );
+
+// Test fixtures, examples and vendored checkouts are not the repository's own packages.
+const notOwn = /(^|\/)(\.repos|fixtures|examples?)\//;
 
 // Every directory with its own lockfile installs on its own, such as a deploy stack.
 const roots = [
   ...new Set([
     repo,
     ...files
-      .filter((file) => /(^|\/)(pnpm-lock\.yaml|bun\.lock)$/.test(file))
+      .filter((file) => /(^|\/)(pnpm-lock\.yaml|bun\.lock)$/.test(file) && !notOwn.test(file))
       .map((file) => dirname(join(repo, file))),
   ]),
 ];
@@ -138,11 +141,21 @@ const packageDir = (path: string): string => {
   return packageDirs.has(dir) || dir === repo ? dir : packageDir(dir);
 };
 
-const isExpoApp = (manifest: Manifest) =>
-  manifest.dependencies?.["expo"] !== undefined || manifest.devDependencies?.["expo"] !== undefined;
+const has = (manifest: Manifest, dependency: string) =>
+  manifest.dependencies?.[dependency] !== undefined ||
+  manifest.devDependencies?.[dependency] !== undefined;
+
+const isExpoApp = (manifest: Manifest) => has(manifest, "expo");
+
+// Expo CLI and Electron run on Node, and a package on npm is tested on the Node its users run.
+const needsNode = (manifest: Manifest) =>
+  isExpoApp(manifest) ||
+  has(manifest, "electron") ||
+  (manifest.name !== undefined && manifest.private !== true);
 
 // Bun takes only a bare name or an exact `name@version`.
 const bunExclude = /^(@[^/@\s]+\/)?[^/@\s*]+(@\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?)?$/;
+const bareName = /^(@[^/@\s]+\/)?[^/@\s:]+$/;
 
 // The running Bun's minor; @types/bun releases track Bun's.
 const typesBunRange = `^${Bun.version.split(".").slice(0, 2).join(".")}.0`;
@@ -164,15 +177,43 @@ const addCompilerOption = (text: string, key: string, value: string, comment?: s
   return `${text.slice(0, at)}\n${entry}${closing === "" ? "," : ""}${text.slice(at)}`;
 };
 
-const changedFiles = new Set<string>();
-const edited = new Set<Manifest>();
+const parsesAsJsonc = (text: string) => {
+  try {
+    Bun.JSONC.parse(text);
 
-// Every manifest as it was, to format the ones `bun pm migrate`, `bun install` or this script change.
-const manifestsBefore = new Map(
-  files
-    .filter((file) => /(^|\/)package\.json$/.test(file))
-    .map((file) => [join(repo, file), read(join(repo, file))]),
-);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** pnpm-lock.yaml without the importers' `link:` dependencies on the root package. */
+const withoutRootLinks = (lockText: string) => {
+  const lines = lockText.split("\n");
+  const kept: string[] = [];
+  let importer: string | undefined;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? "";
+
+    if (/^\S/.test(line)) importer = line === "importers:" ? "" : undefined;
+    else if (importer !== undefined) importer = /^  '?([^'\s]+?)'?:$/.exec(line)?.[1] ?? importer;
+
+    const target = /^      \S.*:$/.test(line)
+      ? /^        version: link:(.+)$/.exec(lines[i + 2] ?? "")?.[1]
+      : undefined;
+
+    const nested = importer !== undefined && importer !== "" && importer !== ".";
+
+    if (nested && target !== undefined && posix.join(importer ?? "", target) === ".") i += 2;
+    else kept.push(line);
+  }
+
+  return kept.join("\n");
+};
+
+const edited = new Set<Manifest>();
+let repoNeedsNode = false;
 
 const migrateRoot = async (root: string) => {
   const manifestPath = join(root, "package.json");
@@ -184,17 +225,12 @@ const migrateRoot = async (root: string) => {
     workspaceText === "" ? {} : ((await import(workspaceFile)).default ?? {});
 
   if (existsSync(lockfile)) {
-    run(["bun", "pm", "migrate"], root);
-    const manifest = readManifest(manifestPath);
-
-    for (const [setting, field] of Object.entries(migrated)) {
-      if (workspace[setting] !== undefined && field(manifest) === undefined) {
-        leftover(
-          "pnpm-workspace.yaml settings `bun pm migrate` didn't copy",
-          `${rel(workspaceFile)}: ${setting}`,
-        );
-      }
-    }
+    // `bun pm migrate` can't link a workspace to the root package (oven-sh/bun#23026), so it
+    // migrates the lockfile without those links and `bun install` adds them back. --force replaces
+    // the bun.lock of a run whose install failed.
+    const lockText = read(lockfile);
+    writeFileSync(lockfile, withoutRootLinks(lockText));
+    run(["bun", "pm", "migrate", "--force"], root, () => writeFileSync(lockfile, lockText));
 
     for (const [setting, value] of Object.entries(workspace)) {
       if (!handled.has(setting)) {
@@ -217,11 +253,8 @@ const migrateRoot = async (root: string) => {
     }
   }
 
-  rmSync(lockfile, { force: true });
-  rmSync(workspaceFile, { force: true });
-
-  const dirs = workspaceDirs(root, readManifest(manifestPath));
   const rootManifest = readManifest(manifestPath);
+  const dirs = workspaceDirs(root, rootManifest);
 
   const bunfig = join(root, "bunfig.toml");
 
@@ -251,22 +284,28 @@ const migrateRoot = async (root: string) => {
         "",
       ].join("\n"),
     );
-    changedFiles.add(bunfig);
   } else if (!read(bunfig).includes("minimumReleaseAge")) {
     leftover("bunfig.toml without minimumReleaseAge", rel(bunfig));
   }
 
-  if (rootManifest.trustedDependencies === undefined) {
-    const allowed = [
-      ...Object.entries(workspace.allowBuilds ?? {})
-        .filter(([, allow]) => allow)
-        .map(([name]) => name),
-      ...(workspace.onlyBuiltDependencies ?? []),
-    ];
+  const allowed = [
+    ...Object.entries(workspace.allowBuilds ?? {})
+      .filter(([, allow]) => allow)
+      .map(([rule]) => rule),
+    ...(workspace.onlyBuiltDependencies ?? []),
+  ];
 
-    // allowBuilds may name `pkg@version`; trustedDependencies takes names.
+  // trustedDependencies takes names, so a rule for one version or file stays a decision.
+  for (const rule of allowed.filter((r) => !bareName.test(r))) {
+    leftover(
+      "allowBuilds rules for a version or file (trust the whole package by hand, or don't)",
+      `${rel(workspaceFile)}: ${rule}`,
+    );
+  }
+
+  if (rootManifest.trustedDependencies === undefined) {
     rootManifest.trustedDependencies = [
-      ...new Set(allowed.map((name) => name.replace(/(?<=.)@.*$/, ""))),
+      ...new Set(allowed.filter((r) => bareName.test(r))),
     ].toSorted();
     edited.add(rootManifest);
   }
@@ -277,16 +316,11 @@ const migrateRoot = async (root: string) => {
     const path = join(dir, "package.json");
     const manifest = dir === root ? rootManifest : readManifest(path);
 
+    if (!notOwn.test(`${rel(dir)}/`) && needsNode(manifest)) repoNeedsNode = true;
+
     if (manifest["packageManager"] !== undefined) {
       delete manifest["packageManager"];
       edited.add(manifest);
-    }
-
-    if (manifest.engines?.["node"] !== undefined && manifest.private === true) {
-      leftover(
-        "engines.node in private packages (the conventions keep it for npm libraries only)",
-        `${rel(path)}: ${manifest.engines["node"]}`,
-      );
     }
 
     for (const [script, command] of Object.entries(manifest.scripts ?? {})) {
@@ -297,7 +331,8 @@ const migrateRoot = async (root: string) => {
 
     const tsconfigPath = join(dir, "tsconfig.json");
     const hasTsconfig = existsSync(tsconfigPath);
-    let tsconfig = hasTsconfig ? read(tsconfigPath) : "";
+    const tsconfigBefore = hasTsconfig ? read(tsconfigPath) : "";
+    let tsconfig = tsconfigBefore;
     const typesList = /"types"\s*:\s*\[(?<list>[^\]]*)\]/.exec(tsconfig)?.groups?.["list"];
 
     const types =
@@ -313,9 +348,11 @@ const migrateRoot = async (root: string) => {
     );
 
     if (hashImporter !== undefined) {
-      if (manifest.imports?.["#/*"] !== "./src/*") {
+      const target = manifest.imports?.["#/*"];
+
+      if (target === undefined || target instanceof Object) {
         leftover(
-          '`#/` imports without `"#/*": "./src/*"` in package.json imports',
+          '`#/` imports without a `"#/*"` path in package.json imports',
           `${hashImporter} (${rel(path)} imports: ${JSON.stringify(manifest.imports ?? {})})`,
         );
       } else if (!hasTsconfig) {
@@ -324,7 +361,7 @@ const migrateRoot = async (root: string) => {
         tsconfig = addCompilerOption(
           tsconfig,
           "paths",
-          `{ "#/*": ["./src/*"] }`,
+          `{ "#/*": [${JSON.stringify(target)}] }`,
           `// Mirrors package.json "imports" for Bun, which rejects "#/" imports (1.4.5).`,
         );
       } else if (!/"#\/\*"\s*:/.test(tsconfig)) {
@@ -340,29 +377,38 @@ const migrateRoot = async (root: string) => {
       } else if (!types.includes("bun")) {
         tsconfig = tsconfig.replace(
           /("types"\s*:\s*\[)([^\]]*?)(\s*\])/,
-          (_, open: string, inner: string, close: string) => `${open}${inner}, "bun"${close}`,
+          (_, open: string, inner: string, close: string) =>
+            `${open}${inner.replace(/,\s*$/, "")}, "bun"${close}`,
         );
       }
 
       const usesBunTypes = types === undefined || types.length > 0;
 
       if (usesBunTypes && manifest.devDependencies?.["@types/bun"] === undefined) {
-        if (catalog !== undefined && catalog["@types/bun"] === undefined) {
-          catalog["@types/bun"] = typesBunRange;
-          edited.add(rootManifest);
-        }
-
         manifest.devDependencies = {
           ...manifest.devDependencies,
           "@types/bun": catalog === undefined ? typesBunRange : "catalog:",
         };
         edited.add(manifest);
       }
+
+      // Also after a failed run, whose catalog entry `bun pm migrate --force` overwrote.
+      if (
+        manifest.devDependencies?.["@types/bun"] === "catalog:" &&
+        catalog !== undefined &&
+        catalog["@types/bun"] === undefined
+      ) {
+        catalog["@types/bun"] = typesBunRange;
+        edited.add(rootManifest);
+      }
     }
 
-    if (hasTsconfig && tsconfig !== read(tsconfigPath)) {
-      writeFileSync(tsconfigPath, tsconfig);
-      changedFiles.add(tsconfigPath);
+    if (tsconfig !== tsconfigBefore) {
+      if (parsesAsJsonc(tsconfig)) {
+        writeFileSync(tsconfigPath, tsconfig);
+      } else {
+        leftover("tsconfig.json edits that didn't parse (file left as it was)", rel(tsconfigPath));
+      }
     }
 
     if (dir !== root && edited.has(manifest)) writeManifest(path, manifest);
@@ -374,115 +420,193 @@ const migrateRoot = async (root: string) => {
   // @types/bun. Without this install a frozen one fails with "overrides in package.json changed
   // since bun.lock was saved".
   run(["bun", "install"], root);
+
+  // Only now, so a failed install leaves a run that can be repeated with the same report.
+  rmSync(lockfile, { force: true });
+  rmSync(workspaceFile, { force: true });
 };
+
+console.log(`Migrating ${roots.map(rel).join(", ")}`);
 
 for (const root of roots) await migrateRoot(root);
 
-for (const [path, text] of manifestsBefore) {
-  if (read(path) !== text) changedFiles.add(path);
+// The SDK's toolchain, called as `import "${sdk}/lib/toolchain.nix" { ... }`,
+// `import (inputs.projectSdk + "/lib/toolchain.nix") { ... }` or the flake's
+// `projects-sdk.lib.toolchain { ... }`, with arguments in one brace pair.
+const sdkCall = String.raw`(?:import\s+(?:"\$\{[^}"]+\}\/lib\/toolchain\.nix"|\(\s*[\w.-]+\s*\+\s*"\/lib\/toolchain\.nix"\s*\))|[\w.-]+\.lib\.toolchain)\s*\{[^{}]*\}`;
+
+// ebb's and schnipsel's toolchain from before the SDK gave Bun projects bun.
+const nodeOnlyToolchain = new RegExp(
+  String.raw`^([ \t]*)\{\s*inherit\s*\(\s*(${sdkCall})\s*\)\s*nodejs\s*;\s*inherit\s*\(pkgs\)\s*bun\s*;\s*\}`,
+  "gm",
+);
+
+// A `// { inherit (pkgs) bun; }` after the call, for the bun that the SDK now provides.
+const callThenBun = new RegExp(
+  String.raw`(${sdkCall})(\s*\/\/\s*\{)([^{}]*?)\n?[ \t]*inherit\s*\(pkgs\)\s*bun\s*;([^{}]*)\}`,
+  "g",
+);
+
+const sdkCallMarker = /\/lib\/toolchain\.nix"|\blib\.toolchain\s*\{/g;
+
+/** Adds `realNode = true;` after the call's last argument, in the style of the arguments. */
+const withRealNode = (call: string) => {
+  const open = call.lastIndexOf("{");
+  const args = call.slice(open + 1, -1);
+  const last = args.lastIndexOf(";");
+
+  if (/\brealNode\b/.test(args) || last === -1) return call;
+
+  const lastLine = args.slice(0, last).split("\n").at(-1) ?? "";
+
+  const entry = args.includes("\n")
+    ? `\n${/^\s*/.exec(lastLine)?.[0]}realNode = true;`
+    : " realNode = true;";
+
+  return `${call.slice(0, open + 1)}${args.slice(0, last + 1)}${entry}${args.slice(last + 1)}}`;
+};
+
+/** The calls this script edits: not those inside `inherit (...)`, a shape it doesn't know. */
+const editableCalls = (text: string) =>
+  [...text.matchAll(new RegExp(sdkCall, "g"))].filter(
+    (m) => !/inherit\s*\(\s*$/.test(text.slice(0, m.index)),
+  );
+
+for (const file of files.filter((f) => f.endsWith(".nix") && !notOwn.test(f))) {
+  const path = join(repo, file);
+  const text = read(path);
+
+  if (!new RegExp(sdkCallMarker.source).test(text)) continue;
+
+  let rewritten = text
+    .replace(nodeOnlyToolchain, (whole: string, indent: string, call: string) => {
+      const open = call.lastIndexOf("{");
+      const args = call.slice(open + 1, -1);
+
+      if (args.includes("#")) return whole;
+
+      const statements = args
+        .split(";")
+        .map((s) => s.trim())
+        .filter((s) => s !== "");
+
+      const lines = statements.map((s) => `${indent}  ${s};`).join("\n");
+
+      return `${indent}${call.slice(0, open).trimEnd()} {\n${lines}\n${indent}}`;
+    })
+    .replace(callThenBun, (_, call: string, open: string, before: string, after: string) =>
+      `${before}${after}`.trim() === "" ? call : `${call}${open}${before}${after}}`,
+    );
+
+  if (repoNeedsNode) {
+    for (const m of editableCalls(rewritten).toReversed()) {
+      rewritten =
+        rewritten.slice(0, m.index) + withRealNode(m[0]) + rewritten.slice(m.index + m[0].length);
+    }
+  }
+
+  const calls = editableCalls(rewritten);
+
+  for (const marker of rewritten.matchAll(sdkCallMarker)) {
+    if (!calls.some((m) => marker.index >= m.index && marker.index < m.index + m[0].length)) {
+      leftover(
+        `Toolchain calls this script can't rewrite (the repository needs realNode = ${repoNeedsNode})`,
+        `${file}:${lineOf(rewritten, marker.index)}`,
+      );
+    }
+  }
+
+  if (rewritten !== text) writeFileSync(path, rewritten);
 }
 
-const allManifests = roots.flatMap((root) =>
-  workspaceDirs(root, readManifest(join(root, "package.json"))).map((dir) =>
-    readManifest(join(dir, "package.json")),
-  ),
-);
-
-const needsNode = allManifests.some(
-  (m) =>
-    isExpoApp(m) ||
-    m.dependencies?.["electron"] !== undefined ||
-    m.devDependencies?.["electron"] !== undefined ||
-    m.private !== true,
-);
-
-const toolchainPath = join(repo, "nix/toolchain.nix");
-
-if (existsSync(toolchainPath)) {
-  const text = read(toolchainPath);
-  const call = /import "\$\{sdk\}\/lib\/toolchain\.nix" \{[^}]*\}/;
-
-  if (call.test(text)) {
-    const args = ["inherit pkgs;", "root = ../.;", ...(needsNode ? ["realNode = true;"] : [])];
-
-    const rewritten = text
-      .replace(
-        call,
-        `import "\${sdk}/lib/toolchain.nix" {\n${args.map((a) => `  ${a}`).join("\n")}\n}`,
-      )
-      // The SDK provides bun.
-      .replace(/^\s*inherit \(pkgs\) bun;\n/m, "")
-      .replace(/\n\/\/ \{\s*\}\n?$/, "\n");
-
-    if (rewritten !== text) writeFileSync(toolchainPath, rewritten);
-  } else {
-    leftover("nix/toolchain.nix in a shape this script doesn't know", rel(toolchainPath));
-  }
+// The pins that decide whether the SDK's toolchain knows bun.lock.
+for (const file of files.filter(
+  (f) => /(^|\/)(flake\.nix|devenv\.yaml)$/.test(f) && !notOwn.test(f),
+)) {
+  read(join(repo, file))
+    .split("\n")
+    .forEach((line, i) => {
+      if (/projects-sdk/.test(line) && /url/.test(line)) {
+        leftover(
+          "projects-sdk pins to move to a Bun-capable SDK (v0.7.0 once projects-sdk#14 merges; older SDKs need pnpm-lock.yaml)",
+          `${file}:${i + 1}: ${line.trim()}`,
+        );
+      }
+    });
 }
 
 const ciPath = join(repo, ".calder/ci.ts");
 
 if (existsSync(ciPath)) {
   const text = read(ciPath);
-  let rewritten = text.replaceAll("Pnpm.install(", "Bun.install(");
+  const stdImport = /import \{([^}]*)\} from "@calder-ci\/std"(;?)/;
+  const imported = stdImport.exec(text);
+  let rewritten = text;
+
+  if (/\bPnpm\.install\(/.test(text) && imported === null) {
+    leftover(
+      'Pnpm.install calls left: no `import { ... } from "@calder-ci/std"` to bind Bun in',
+      rel(ciPath),
+    );
+  } else if (imported !== null) {
+    rewritten = text.replaceAll("Pnpm.install(", "Bun.install(");
+    const usesPnpm = /\bPnpm\./.test(rewritten);
+
+    const names = (imported[1] ?? "")
+      .split(",")
+      .map((n) => n.trim())
+      .filter((n) => n !== "" && (n !== "Pnpm" || usesPnpm));
+
+    if (rewritten !== text) {
+      if (!names.includes("Bun")) names.push("Bun");
+      rewritten = rewritten.replace(
+        stdImport,
+        `import { ${names.toSorted().join(", ")} } from "@calder-ci/std"${imported[2]}`,
+      );
+    }
+  }
+
+  // The store builds install themselves, with pnpm unless they're told (calder#249).
   rewritten = rewritten.replace(
-    /import \{([^}]*)\} from "@calder-ci\/std";/,
-    (_, names: string) => {
-      const list = names
-        .split(",")
-        .map((n) => n.trim())
-        .filter((n) => n !== "");
-
-      const usesPnpm = /\bPnpm\./.test(rewritten);
-      const next = list.filter((n) => n !== "Pnpm" || usesPnpm);
-
-      if (!next.includes("Bun")) next.push("Bun");
-
-      return `import { ${next.toSorted().join(", ")} } from "@calder-ci/std";`;
-    },
+    /(Expo\.(?:testflight|playInternal)\(\{)(?!\s*packageManager\s*:)(\s*)/g,
+    (_, call: string, space: string) =>
+      space.includes("\n")
+        ? `${call}${space}packageManager: "bun",${space}`
+        : `${call} packageManager: "bun",${space === "" ? " " : space}`,
   );
 
   if (rewritten !== text) {
     writeFileSync(ciPath, rewritten);
-    changedFiles.add(ciPath);
+  }
+
+  for (const m of rewritten.matchAll(/Expo\.(testflight|playInternal)\((\{\s*packageManager)?/g)) {
+    leftover(
+      m[2] === undefined
+        ? 'Expo store builds to give packageManager: "bun" by hand (needs calder#249)'
+        : 'Expo store builds given packageManager: "bun" (needs calder#249)',
+      `${rel(ciPath)}:${lineOf(rewritten, m.index)}: Expo.${m[1]}`,
+    );
   }
 
   rewritten.split("\n").forEach((line, i) => {
-    if (/Bun\.install\(.*\bplatform\s*:/.test(line)) {
-      leftover(
-        "Bun.install calls with `platform`, which it doesn't take",
-        `${rel(ciPath)}:${i + 1}`,
-      );
-    }
-
     if (/\bPnpm\./.test(line))
       leftover("Pnpm references left in .calder/ci.ts", `${rel(ciPath)}:${i + 1}`);
   });
 }
 
 // oxfmt rejects the package.json that `bun pm migrate` writes, and the edits above don't format.
-if (changedFiles.size > 0) {
+// Every changed file it formats, so a run after a failed one formats that one's edits too.
+const unformatted = git("ls-files", "--modified", "--others", "--exclude-standard").filter(
+  (file) =>
+    /(^|\/)(package\.json|tsconfig\.json|bunfig\.toml)$|^\.calder\/ci\.ts$/.test(file) &&
+    existsSync(join(repo, file)),
+);
+
+if (unformatted.length > 0) {
   const vp = join(repo, "node_modules/.bin/vp");
-  const targets = [...changedFiles].map(rel);
 
-  if (existsSync(vp)) run([vp, "fmt", ...targets], repo);
-  else for (const file of targets) leftover("Files to format by hand (no vp)", file);
-}
-
-const npmrcKey = /^\s*([^=#;\s]+)\s*=/;
-
-for (const root of roots) {
-  const npmrc = join(root, ".npmrc");
-
-  if (!existsSync(npmrc)) continue;
-
-  for (const line of read(npmrc).split("\n")) {
-    const key = npmrcKey.exec(line)?.[1];
-
-    if (key !== undefined && !/(^registry$|:registry$|^\/\/.*:_authToken$)/.test(key)) {
-      leftover(".npmrc settings Bun may not read", `${rel(npmrc)}: ${line.trim()}`);
-    }
-  }
+  if (existsSync(vp)) run([vp, "fmt", ...unformatted], repo);
+  else for (const file of unformatted) leftover("Files to format by hand (no vp)", file);
 }
 
 // Every tracked text file, after the edits above, for what only a person can move.
@@ -511,7 +635,7 @@ for (const file of git("ls-files")) {
         /\bnode(js[\w-]*)?\b/.test(line)
       ) {
         leftover("makeWrapper lines that use node", `${at}: ${line.trim()}`);
-      } else if (/\bpnpm\b/i.test(line)) {
+      } else if (/\bpnpm/i.test(line)) {
         mentions.set(file, [...(mentions.get(file) ?? []), i + 1]);
       }
     });
