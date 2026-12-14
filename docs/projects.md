@@ -113,7 +113,7 @@ webhook and the same update pipeline as on NixOS
 ([Release hosts](./app-deployments.md#release-hosts)), so a release behaves the same there:
 the candidate is bound against host policy, pre-deploy tasks run in order with their timeout and
 failure mode, `current` and `previous` switch with GC roots, and a failed health check rolls
-back. A release deferred by a task stays queued, and the update daemon retries it every
+back. A release deferred by a task (exit 75) stays queued, and the update daemon retries it every
 `release.autoUpdate.intervalSec` until the task succeeds or its `deferDeadlineSec` passes.
 
 The options mirror the NixOS ones where they apply. `listen`, `secrets`, `label` and

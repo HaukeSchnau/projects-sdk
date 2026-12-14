@@ -12,7 +12,9 @@
 #                   one-line commands for the service and the activation
 #   runPreDeployTask
 #                   a command run as `<it> TASK TIMEOUT_SEC` that runs a pre-deploy task of the
-#                   staged artifact (preDeployTaskScript) as the release user, within the timeout
+#                   staged artifact (preDeployTaskScript) as the release user, within the timeout.
+#                   It exits with the task's own code, which must not be 75 when the timeout ends it:
+#                   75 is how a task defers.
 {
   lib,
   pkgs,
@@ -406,7 +408,9 @@ let
     candidate_release_plan="$state_dir/candidate-release-plan.json"
     candidate_gcroot="$gcroots_dir/candidate"
     deferred_file="$state_dir/deferred.json"
+    failed_file="$state_dir/failed.json"
     git_config_file=""
+    requested_revision=""
 
     cleanup_candidate() {
       rm -f \
@@ -417,10 +421,26 @@ let
       rm -f "$requested_release_snapshot"
     }
 
+    # How the last run failed, for the webhook's status: it holds no task output, so anyone may
+    # read it. The next run removes it once it holds the lock.
+    record_failure() {
+      jq -n \
+        --arg revision "$requested_revision" \
+        --argjson exitCode "$1" \
+        --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        '{schemaVersion: 1, revision: $revision, exitCode: $exitCode, at: $at}' > "$failed_file.next" \
+        && chmod 0644 "$failed_file.next" \
+        && mv -f "$failed_file.next" "$failed_file"
+    }
+
     cleanup() {
+      local status=$?
       cleanup_candidate
       if [ -n "$git_config_file" ]; then
         rm -f "$git_config_file"
+      fi
+      if [ "$status" -ne 0 ] && [ -n "$requested_revision" ]; then
+        record_failure "$status" || echo "app-deployment/${name}: could not record the failed update" >&2
       fi
     }
     trap cleanup EXIT
@@ -432,8 +452,8 @@ let
       exit 0
     fi
     cleanup_candidate
+    rm -f "$failed_file"
 
-    requested_revision=""
     requested_store_path=""
     if [ -s "$requested_release_file" ]; then
       cp "$requested_release_file" "$requested_release_snapshot"
@@ -695,12 +715,19 @@ let
             if [ -s "$deferred_file" ]; then
               deferred_since="$(jq -r '.since // empty' "$deferred_file" 2>/dev/null)" || deferred_since=""
             fi
-            task_succeeded=true
-            task_output="$(${supervisor.runPreDeployTask} "$task" "$timeout" "$deferred_since")" || task_succeeded=false
+            task_status=0
+            task_output="$(${supervisor.runPreDeployTask} "$task" "$timeout" "$deferred_since")" || task_status=$?
             if [ -n "$task_output" ]; then
               printf '%s\n' "$task_output"
             fi
-            if [ "$task_succeeded" = false ]; then
+            # Only EX_TEMPFAIL defers: a task that crashes or times out fails the update, so a
+            # broken release can't wait out the deadline and activate anyway.
+            if [ "$task_status" -ne 0 ] && [ "$task_status" -ne 75 ]; then
+              echo "app-deployment/${name}: pre-deploy task $task failed with exit code $task_status" >&2
+              rm -f "$deferred_file"
+              exit 1
+            fi
+            if [ "$task_status" -eq 75 ]; then
               previous_deferral=null
               if [ -s "$deferred_file" ]; then
                 previous_deferral="$(jq -cn 'input' "$deferred_file")" || previous_deferral=null
