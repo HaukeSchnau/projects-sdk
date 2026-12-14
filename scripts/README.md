@@ -27,7 +27,9 @@ The result needs two things the repository's pins name:
 In each lockfile directory it:
 
 1. Runs `bun pm migrate`, which copies workspaces, catalog, overrides and patches into
-   `package.json`, and drops `packageManager`.
+   `package.json`, and drops `packageManager`. Bun's migration can't carry a
+   workspace's link to the root package (oven-sh/bun#23026), so it migrates without those links
+   and `bun install` adds them back.
 2. Writes `bunfig.toml` with a one-day `minimumReleaseAge`, excluding `@schnau/tsconfig`,
    `@schnau/oxlint` and the `minimumReleaseAgeExclude` entries that Bun accepts.
 3. Sets `trustedDependencies` to the package names that `allowBuilds` sets to `true`, or to `[]`.
