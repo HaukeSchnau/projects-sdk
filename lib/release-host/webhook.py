@@ -373,6 +373,12 @@ class Handler(BaseHTTPRequestHandler):
                 handle.write(revision + "\n")
             os.replace(tmp_path, app["requestedRevisionFile"])
 
+        # A failure of an earlier attempt is not this request's: the worker's queue is lost when
+        # the webhook restarts, and its client reads status before the next run clears the record.
+        try:
+            os.remove(os.path.join(os.path.dirname(app["requestedReleaseFile"]), "failed.json"))
+        except FileNotFoundError:
+            pass
         queue_update(app_name)
         self.send_json(202, {
             "accepted": True,

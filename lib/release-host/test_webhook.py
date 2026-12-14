@@ -144,6 +144,7 @@ class WebhookTests(unittest.TestCase):
         (STATE / "shop" / "failed.json").write_text(json.dumps(failure))
         self.assertEqual(self.status()["lastFailure"], {"revision": "abcdef1", "exitCode": 1, "at": "2026-12-14T10:00:00Z"})
         self.assertEqual(self.deploy()[0], 202)
+        self.assertIsNone(self.status()["lastFailure"])
         self.wait_until(lambda: not self.status()["updating"])
         self.assertEqual(self.runs(), ["abcdef1", "abcdef1"])
 
