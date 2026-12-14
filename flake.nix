@@ -135,6 +135,7 @@
             map (path: import path checkArgs) [
               ./modules/project/checks.nix
               ./lib/project-runtime/checks.nix
+              ./lib/toolchain/checks.nix
               ./modules/nixos/deploy/checks.nix
               ./modules/nixos/projects/checks.nix
               ./modules/nixos/services/checks.nix

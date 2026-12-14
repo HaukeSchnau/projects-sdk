@@ -1,13 +1,25 @@
-# The Node and pnpm every TypeScript project shares. Node comes from the caller's nixpkgs, pnpm from
-# npm at the version the project's `packageManager` names. See docs/toolchain.md.
+# The tools every TypeScript project shares, picked by its lockfile. A pnpm project gets Node from the
+# caller's nixpkgs and pnpm from npm at the version its `packageManager` names. A Bun project gets
+# Bun from the caller's nixpkgs and a `node` that is Bun. See docs/toolchain.md.
 {
   pkgs,
-  # The directory with the project's package.json and pnpm-lock.yaml.
+  # The directory with the project's package.json and its pnpm-lock.yaml or bun.lock.
   root,
+  # Gives a Bun project the real Node instead, for tools that need it, such as Expo CLI or Electron.
+  realNode ? false,
 }:
 let
   inherit (pkgs) lib stdenv;
   nodejs = pkgs.nodejs-slim_26;
+
+  isBun = builtins.pathExists (root + "/bun.lock") && !builtins.pathExists (root + "/pnpm-lock.yaml");
+  inherit (pkgs) bun;
+  # Bun started under the name `node` runs as Node does, so every `#!/usr/bin/env node` tool runs on
+  # Bun.
+  node = pkgs.runCommandLocal "node-bun-${bun.version}" { meta.mainProgram = "node"; } ''
+    mkdir -p $out/bin
+    ln -s ${lib.getExe bun} $out/bin/node
+  '';
 
   packageManager = (lib.importJSON (root + "/package.json")).packageManager or "";
   # corepack's `+sha512.<hex>` suffix names its own download, not a pnpm release.
@@ -67,6 +79,9 @@ let
     };
   };
 in
-{
-  inherit nodejs pnpm;
-}
+if !isBun then
+  { inherit nodejs pnpm; }
+else if realNode then
+  { inherit bun nodejs; }
+else
+  { inherit bun node; }

@@ -19,6 +19,7 @@ export const flake = Flake.make({
     "release-host-webhook",
     "service-controller",
     "service-controller-unit",
+    "toolchain",
   ],
   devShells: ["default", "release"],
 });

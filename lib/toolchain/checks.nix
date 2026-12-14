@@ -1,0 +1,40 @@
+# lib.toolchain picks its tools by the project's lockfile, and a Bun project installs node_modules
+# offline from fetchBunDeps. `bun-project` depends on semver, whose bin starts with
+# `#!/usr/bin/env node`.
+{ pkgs, ... }:
+let
+  toolchain = args: import ../toolchain.nix ({ inherit pkgs; } // args);
+  names = args: toString (builtins.attrNames (toolchain args));
+  root = ./bun-project;
+  bunProjectTools = toolchain { inherit root; };
+  fetchBunDeps = pkgs.callPackage ../fetch-bun-deps.nix { };
+  bunConfigHook = pkgs.callPackage ../bun-config-hook.nix { };
+in
+{
+  toolchain = pkgs.stdenvNoCC.mkDerivation {
+    name = "toolchain";
+    src = root;
+    pnpmProject = names { root = ../..; };
+    bunProject = names { inherit root; };
+    bunProjectWithNode = names {
+      inherit root;
+      realNode = true;
+    };
+    bunDeps = fetchBunDeps {
+      pname = "toolchain-fixture";
+      version = "0";
+      src = root;
+      hash = "sha256-R604XmA1auiAXAMElJN8Fl6iwnEQaqZnXxCASnBIbeU=";
+    };
+    nativeBuildInputs = builtins.attrValues bunProjectTools ++ [ bunConfigHook ];
+    buildPhase = ''
+      [ "$pnpmProject" = "nodejs pnpm" ]
+      [ "$bunProject" = "bun node" ]
+      [ "$bunProjectWithNode" = "bun nodejs" ]
+      [ "$(node -e 'console.log(typeof Bun)')" = object ]
+      [ "$(node_modules/.bin/semver 1.2.3)" = 1.2.3 ]
+      head -1 node_modules/semver/bin/semver.js | grep -q '^#!/nix/store/.*-node-bun-.*/bin/node$'
+    '';
+    installPhase = "touch $out";
+  };
+}
