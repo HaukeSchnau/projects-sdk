@@ -6,11 +6,12 @@ Moves one repository from pnpm to Bun, so each repository's pull request makes t
 edits and review covers only what the script reports. The target is the TypeScript conventions in
 fleet's `typescript-conventions` skill.
 
-Run it with a Bun and a Node from outside the repository's dev shell. The script formats with
-`vp`, which needs Node:
+Run it with a Bun and a Node from outside the repository's dev shell, taken from the
+repository's own nixpkgs so that `bun.lock` and the `@types/bun` range match the Bun it builds
+with. The script formats with `vp`, which needs Node:
 
 ```sh
-nix shell nixpkgs#bun nixpkgs#nodejs -c bun <projects-sdk>/scripts/to-bun.ts <repo-dir>
+nix shell --inputs-from <repo-dir> nixpkgs#bun nixpkgs#nodejs -c bun <projects-sdk>/scripts/to-bun.ts <repo-dir>
 ```
 
 The repository's own dev shell breaks once the script drops `packageManager`: an SDK older than
@@ -52,7 +53,7 @@ In each lockfile directory it:
 Then it:
 
 - Finds the SDK's toolchain call in every `.nix` file, as `import "${sdk}/lib/toolchain.nix"` or
-  `import (inputs.projectSdk + "/lib/toolchain.nix")`. It adds `realNode = true` when the
+  `import (inputs.projectSdk + "/lib/toolchain.nix")`, or the flake's `projects-sdk.lib.toolchain { … }`. It adds `realNode = true` when the
   repository needs Node: an Expo or Electron app, or a package published to npm (a `name` and no
   `private: true`). A `// { inherit (pkgs) bun; }` after the call goes, and so does the older
   `{ inherit (...) nodejs; inherit (pkgs) bun; }` around it. It reports calls in other shapes.

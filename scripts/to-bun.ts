@@ -68,8 +68,8 @@ const leftover = (heading: string, line: string) => {
   report.set(heading, [...(report.get(heading) ?? []), line]);
 };
 
-const printReport = () => {
-  console.log(`\nLeftovers for ${repo}:`);
+const printReport = (partial = false) => {
+  console.log(`\nLeftovers ${partial ? "so far " : ""}for ${repo}:`);
 
   if (report.size === 0) console.log("  none");
 
@@ -94,8 +94,8 @@ const run = (cmd: string[], cwd: string, after = () => {}) => {
   after();
 
   if (result.exitCode !== 0) {
-    console.error(`${cmd.join(" ")} exited with ${result.exitCode}`);
-    printReport();
+    console.error(`${cmd.join(" ")} exited with ${result.exitCode}; the migration stopped here.`);
+    printReport(true);
     process.exit(1);
   }
 };
@@ -107,6 +107,71 @@ const git = (...args: string[]) =>
     .filter((line) => line !== "");
 
 const lineOf = (text: string, index: number) => text.slice(0, index).split("\n").length;
+
+/** Calls `visit` with each index outside strings and comments, and the bracket depth there. */
+const scan = (text: string, from: number, visit: (index: number, depth: number) => boolean) => {
+  let depth = 0;
+
+  for (let i = from; i < text.length; i++) {
+    const c = text[i];
+
+    if (c === '"' || c === "'" || c === "`") {
+      for (i++; i < text.length && text[i] !== c; i++) if (text[i] === "\\") i++;
+      continue;
+    }
+
+    if (c === "/" && text[i + 1] === "/") {
+      i = text.indexOf("\n", i);
+
+      if (i === -1) return;
+      continue;
+    }
+
+    if (c === "/" && text[i + 1] === "*") {
+      i = text.indexOf("*/", i) + 1;
+
+      if (i === 0) return;
+      continue;
+    }
+
+    if (c === "{" || c === "(" || c === "[") depth++;
+
+    if (c === "}" || c === ")" || c === "]") depth--;
+
+    if (visit(i, depth)) return;
+  }
+};
+
+/** The index of the `}` that closes the `{` at `open`. */
+const closingBrace = (text: string, open: number) => {
+  let close: number | undefined;
+  scan(text, open, (i, depth) => {
+    if (depth === 0) close = i;
+
+    return depth === 0;
+  });
+
+  return close;
+};
+
+/** Where the object literal between `open` and `close` names `key` itself, and where its value starts. */
+const topLevelKey = (text: string, open: number, close: number, key: string) => {
+  let found: { value: number } | undefined;
+  scan(text, open, (i, depth) => {
+    if (i >= close) return true;
+    const match = new RegExp(`^${key}\\s*:\\s*`).exec(text.slice(i, close));
+
+    if (depth === 1 && match !== null && /[{,\s]/.test(text[i - 1] ?? "")) {
+      found = { value: i + match[0].length };
+
+      return true;
+    }
+
+    return false;
+  });
+
+  return found;
+};
 
 // Tracked and untracked files that git doesn't ignore, so node_modules never counts.
 const files = git("ls-files", "--cached", "--others", "--exclude-standard").filter((file) =>
@@ -253,7 +318,7 @@ const inlineCatalog = (manifest: Manifest, path: string) => {
 
       const value =
         catalogName === "" || catalogName === "default"
-          ? catalog[name]
+          ? (catalog[name] ?? catalogs["default"]?.[name])
           : catalogs[catalogName]?.[name];
 
       if (value === undefined) {
@@ -267,8 +332,12 @@ const inlineCatalog = (manifest: Manifest, path: string) => {
 
   for (const field of dependencyFields) inline(manifest[field]);
 
-  // An override's key is a selector, such as `vite@*` or `a>b@1`; the catalog has the bare name.
-  inline(manifest.overrides, (key) => /^(@?[^@]+)/.exec(key.split(">").at(-1) ?? key)?.[1] ?? key);
+  // An override's key is a selector, such as `vite@*`, `a>b@1` or `is-number@>=7`; the catalog has
+  // the bare name. A `>` right after `@`, a space or a comparator belongs to a version range.
+  inline(
+    manifest.overrides,
+    (key) => /^(@?[^@]+)/.exec(key.split(/(?<![@\s<>=|])>(?!=)/).at(-1) ?? key)?.[1] ?? key,
+  );
 
   if (!unresolved) delete manifest.workspaces;
 };
@@ -661,26 +730,52 @@ if (existsSync(ciPath)) {
     }
   }
 
-  // The store builds install themselves, with pnpm unless they're told (calder#249).
-  rewritten = rewritten.replace(
-    /(Expo\.(?:testflight|playInternal)\(\{)(?!\s*packageManager\s*:)(\s*)/g,
-    (_, call: string, space: string) =>
-      space.includes("\n")
-        ? `${call}${space}packageManager: "bun",${space}`
-        : `${call} packageManager: "bun",${space === "" ? " " : space}`,
-  );
+  // The store builds install themselves, with pnpm unless they're told (calder#249). Later calls
+  // first, so the earlier ones' offsets stay valid.
+  const storeBuilds = [...rewritten.matchAll(/Expo\.(testflight|playInternal)\(\{/g)].toReversed();
+  const outcomes: Array<[string, string]> = [];
+
+  for (const m of storeBuilds) {
+    const open = m.index + m[0].length - 1;
+    const close = closingBrace(rewritten, open);
+    const where = `${rel(ciPath)}:${lineOf(rewritten, m.index)}: Expo.${m[1]}`;
+
+    if (close === undefined) {
+      outcomes.push([
+        'Expo store builds to give packageManager: "bun" by hand (needs calder#249)',
+        where,
+      ]);
+      continue;
+    }
+
+    const key = topLevelKey(rewritten, open, close, "packageManager");
+
+    if (key === undefined) {
+      const space = /^\s*/.exec(rewritten.slice(open + 1))?.[0] ?? "";
+
+      const insert = space.includes("\n")
+        ? `${space}packageManager: "bun",`
+        : ` packageManager: "bun",${space === "" ? " " : ""}`;
+
+      rewritten = rewritten.slice(0, open + 1) + insert + rewritten.slice(open + 1);
+      outcomes.push(['Expo store builds given packageManager: "bun" (needs calder#249)', where]);
+    } else if (/^["']bun["']/.test(rewritten.slice(key.value))) {
+      outcomes.push(['Expo store builds given packageManager: "bun" (needs calder#249)', where]);
+    } else if (/^["']pnpm["']/.test(rewritten.slice(key.value))) {
+      rewritten = `${rewritten.slice(0, key.value)}"bun"${rewritten.slice(key.value + 6)}`;
+      outcomes.push(['Expo store builds switched from packageManager: "pnpm" to "bun"', where]);
+    } else {
+      outcomes.push([
+        'Expo store builds to give packageManager: "bun" by hand (needs calder#249)',
+        where,
+      ]);
+    }
+  }
+
+  for (const [heading, line] of outcomes.toReversed()) leftover(heading, line);
 
   if (rewritten !== text) {
     writeFileSync(ciPath, rewritten);
-  }
-
-  for (const m of rewritten.matchAll(/Expo\.(testflight|playInternal)\((\{\s*packageManager)?/g)) {
-    leftover(
-      m[2] === undefined
-        ? 'Expo store builds to give packageManager: "bun" by hand (needs calder#249)'
-        : 'Expo store builds given packageManager: "bun" (needs calder#249)',
-      `${rel(ciPath)}:${lineOf(rewritten, m.index)}: Expo.${m[1]}`,
-    );
   }
 
   rewritten.split("\n").forEach((line, i) => {
