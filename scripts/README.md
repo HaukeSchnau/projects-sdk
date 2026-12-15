@@ -91,12 +91,13 @@ every other mention of pnpm. Some entries come with the usual fix:
   `pnpm install`; removing `node_modules` when `node_modules/.pnpm` exists, because an existing
   checkout keeps pnpm's; and `bun.lock`, `bunfig.toml`, the patch files and a bin Bun links in
   `execIfModified`, in place of pnpm's files. A task that has them all, as hopwatch#18's does, isn't
-  reported.
+  reported. Another pnpm command in the task, such as `pnpm run generate`, is a mention of pnpm.
 - An Expo app whose `runtimeVersion` has `policy: "fingerprint"` in `app.json`, `app.config.json`
   or its `app.config.*`: its runtime version changes, because the fingerprint ignored every path
   in pnpm's `node_modules/.pnpm` and now hashes the native modules. It needs new store builds, and
   installed apps get no OTA update until they install one. An `app.config.*` that sets
-  `runtimeVersion` another way, or has no static config under it, is reported to check.
+  `runtimeVersion` another way, doesn't spread the `config` Expo passes it, or has no static config
+  under it, and an `app.json` that isn't JSON, such as one with comments, are reported to check.
 - An Alchemy stack that runs on Bun (`runner: "bun"`, or `bun alchemy` or `bun --bun` in a script
   or doc of the same install root) without `@effect/platform-bun`: Alchemy beta.88 exits 1 under
   Bun without it. `bunx alchemy` doesn't count: with Node on PATH, the bin's Node shebang runs it.

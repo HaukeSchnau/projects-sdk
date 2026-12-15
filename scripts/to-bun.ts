@@ -268,8 +268,9 @@ const isFingerprint = (version: Json) =>
 
 /**
  * An Expo app's runtime-version policy, from app.json or app.config.json, which Expo hands a
- * dynamic app.config.* as `config`. A dynamic config that sets runtimeVersion itself, or has no
- * static config under it, is "unknown".
+ * dynamic app.config.* as `config`. A static config that isn't JSON (Expo reads JSON5), a dynamic
+ * config that sets runtimeVersion itself or doesn't spread the `config` it gets, and a dynamic
+ * config with no static config under it are "unknown".
  */
 const runtimeVersionPolicy = (dir: string): "fingerprint" | "other" | "unknown" => {
   const staticPath = ["app.config.json", "app.json"]
@@ -280,7 +281,13 @@ const runtimeVersionPolicy = (dir: string): "fingerprint" | "other" | "unknown" 
     .map((ext) => join(dir, `app.config.${ext}`))
     .find((path) => existsSync(path));
 
-  const config: Json = staticPath === undefined ? null : JSON.parse(read(staticPath));
+  let config: Json = null;
+
+  try {
+    if (staticPath !== undefined) config = JSON.parse(read(staticPath));
+  } catch {
+    return "unknown";
+  }
 
   const fromStatic = expoRuntimeVersions(config).some(isFingerprint) ? "fingerprint" : "other";
 
@@ -294,7 +301,10 @@ const runtimeVersionPolicy = (dir: string): "fingerprint" | "other" | "unknown" 
       : "unknown";
   }
 
-  return staticPath === undefined ? "unknown" : fromStatic;
+  // `module.exports = require("./expo.config")` hides what it returns.
+  if (staticPath === undefined || !/\.\.\.\s*[\w.]*\bconfig\b/.test(dynamic)) return "unknown";
+
+  return fromStatic;
 };
 
 // Expo CLI and Electron run on Node, and a package on npm is tested on the Node its users run.
@@ -1117,8 +1127,13 @@ for (const file of gitFiles("--cached", "--others", "--exclude-standard")) {
 
   text.split("\n").forEach((line, i) => {
     const at = `${file}:${i + 1}`;
-    // A task's own pnpm lines go to the task's entry, or need no work, as the guard's comment.
-    const inTask = tasks.some((t) => i + 1 >= t.lines[0] && i + 1 <= t.lines[1]);
+
+    // A task's install, pnpm files and guard go to the task's entry, and its comments need no
+    // work; another pnpm command in it, such as `pnpm run generate`, is still a mention.
+    const inTask =
+      tasks.some((t) => i + 1 >= t.lines[0] && i + 1 <= t.lines[1]) &&
+      (/^\s*#/.test(line) ||
+        /\bpnpm\s+install\b|pnpm-(lock|workspace)\.yaml|node_modules\/\.pnpm/.test(line));
 
     if (
       /\bbun\s+(run\s+)?alchemy\b|\bbunx?\s+(-\S+\s+)*--bun\s+(-\S+\s+|run\s+)*alchemy\b/.test(
