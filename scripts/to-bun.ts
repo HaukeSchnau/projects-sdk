@@ -23,6 +23,7 @@ interface Manifest {
         catalogs?: Record<string, Record<string, string>>;
       };
   trustedDependencies?: string[];
+  engines?: Record<string, string>;
 }
 
 /** The pnpm-workspace.yaml settings this script reads. The others go to the report. */
@@ -100,11 +101,22 @@ const run = (cmd: string[], cwd: string, after = () => {}) => {
   }
 };
 
-const git = (...args: string[]) =>
-  Bun.spawnSync(["git", "-C", repo, ...args])
-    .stdout.toString()
-    .split("\n")
-    .filter((line) => line !== "");
+/** `git ls-files` with `args`. A failed read exits, because an empty list hides every file from the report. */
+const gitFiles = (...args: string[]) => {
+  const result = Bun.spawnSync(["git", "-C", repo, "ls-files", "-z", ...args]);
+
+  if (result.exitCode !== 0) {
+    console.error(
+      `git ls-files exited with ${result.exitCode}: ${result.stderr.toString().trim()}`,
+    );
+    process.exit(1);
+  }
+
+  return result.stdout
+    .toString()
+    .split("\0")
+    .filter((file) => file !== "");
+};
 
 const lineOf = (text: string, index: number) => text.slice(0, index).split("\n").length;
 
@@ -181,7 +193,7 @@ const topLevelKey = (text: string, open: number, close: number, key: string) => 
 };
 
 // Tracked and untracked files that git doesn't ignore, so node_modules never counts.
-const files = git("ls-files", "--cached", "--others", "--exclude-standard").filter((file) =>
+const files = gitFiles("--cached", "--others", "--exclude-standard").filter((file) =>
   existsSync(join(repo, file)),
 );
 
@@ -235,11 +247,95 @@ const has = (manifest: Manifest, dependency: string) =>
 
 const isExpoApp = (manifest: Manifest) => has(manifest, "expo");
 
+const isPublished = (manifest: Manifest) =>
+  manifest.name !== undefined && manifest.private !== true;
+
+const expoRuntimeVersions = (config: Json | undefined): Json[] => {
+  if (!(config instanceof Object) || Array.isArray(config)) return [];
+  const expo = config["expo"] instanceof Object ? config["expo"] : config;
+
+  if (Array.isArray(expo)) return [];
+
+  return [expo, expo["ios"], expo["android"]].flatMap((c) =>
+    c instanceof Object && !Array.isArray(c) && c["runtimeVersion"] !== undefined
+      ? [c["runtimeVersion"]]
+      : [],
+  );
+};
+
+const isFingerprint = (version: Json) =>
+  version instanceof Object && !Array.isArray(version) && version["policy"] === "fingerprint";
+
+/** The text between the `(` that ends before `start` and its matching `)`. */
+const callArguments = (text: string, start: number) => {
+  let depth = 1;
+  let at = start;
+
+  for (; at < text.length && depth > 0; at++) {
+    if (text[at] === "(") depth++;
+    else if (text[at] === ")") depth--;
+  }
+
+  return text.slice(start, at - 1);
+};
+
+/**
+ * An Expo app's runtime-version policy, from app.json or app.config.json, which Expo hands a
+ * dynamic app.config.* as `config`. A static config that isn't JSON (Expo reads JSON5), a dynamic
+ * config that sets runtimeVersion itself or doesn't spread the `config` it gets, and a dynamic
+ * config with no static config under it are "unknown".
+ */
+const runtimeVersionPolicy = (dir: string): "fingerprint" | "other" | "unknown" => {
+  const staticPath = ["app.config.json", "app.json"]
+    .map((name) => join(dir, name))
+    .find((path) => existsSync(path));
+
+  const dynamicPath = ["ts", "mts", "cts", "js", "mjs", "cjs"]
+    .map((ext) => join(dir, `app.config.${ext}`))
+    .find((path) => existsSync(path));
+
+  let config: Json = null;
+
+  try {
+    if (staticPath !== undefined) config = JSON.parse(read(staticPath));
+  } catch {
+    return "unknown";
+  }
+
+  const fromStatic = expoRuntimeVersions(config).some(isFingerprint) ? "fingerprint" : "other";
+
+  if (dynamicPath === undefined) return fromStatic;
+
+  const dynamic = read(dynamicPath).replace(/\/\*[^]*?\*\/|(^|\s)\/\/.*/g, "$1");
+
+  // A call whose arguments mention the config, such as `withRuntime({ ...config })` or
+  // `withX(({ config }) => …)`, and a spread of anything but `config` or one of its fields can set
+  // runtimeVersion out of sight.
+  const callsWithConfig = [...dynamic.matchAll(/([\w$]+)\s*\(/g)].some(
+    (m) =>
+      !/^(default|function|return|await|if|for|while|switch|catch)$/.test(m[1] ?? "") &&
+      /\bconfig\b/.test(callArguments(dynamic, m.index + m[0].length)),
+  );
+
+  if (callsWithConfig || /\.\.\.(?!\s*config(\??\.[\w$]+)*\s*[,}\s])/.test(dynamic)) {
+    return "unknown";
+  }
+
+  if (/\bruntimeVersion\b/.test(dynamic)) {
+    return /\bruntimeVersion\s*:\s*\{\s*policy\s*:\s*["']fingerprint["']/.test(dynamic)
+      ? "fingerprint"
+      : "unknown";
+  }
+
+  // `module.exports = require("./expo.config")` hides what it returns.
+  if (staticPath === undefined || !/\.\.\.\s*[\w.]*\bconfig\b/.test(dynamic)) return "unknown";
+
+  return fromStatic;
+};
+
 // Expo CLI and Electron run on Node, and a package on npm is tested on the Node its users run.
 const needsNode = (manifest: Manifest) =>
-  isExpoApp(manifest) ||
-  has(manifest, "electron") ||
-  (manifest.name !== undefined && manifest.private !== true);
+  isExpoApp(manifest) || has(manifest, "electron") || isPublished(manifest);
 
 // Bun takes only a bare name or an exact `name@version`.
 const bunExclude = /^(@[^/@\s]+\/)?[^/@\s*]+(@\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?)?$/;
@@ -350,6 +446,10 @@ const inlineCatalog = (manifest: Manifest, path: string) => {
 };
 
 const edited = new Set<Manifest>();
+
+// The package.json of every package a root migrated: the only ones the no-vp fallback rewrites.
+const migratedManifests = new Set<string>();
+const alchemyWithoutPlatformBun: string[] = [];
 let repoNeedsNode = false;
 
 const migrateRoot = async (root: string) => {
@@ -361,7 +461,9 @@ const migrateRoot = async (root: string) => {
   const workspace: PnpmWorkspace =
     workspaceText === "" ? {} : ((await import(workspaceFile)).default ?? {});
 
-  if (existsSync(lockfile)) {
+  const fromPnpm = existsSync(lockfile);
+
+  if (fromPnpm) {
     // `bun pm migrate` can't link a workspace to the root package (oven-sh/bun#23026), so it
     // migrates the lockfile without those links and `bun install` adds them back. --force replaces
     // the bun.lock of a run whose install failed.
@@ -463,8 +565,29 @@ const migrateRoot = async (root: string) => {
   for (const dir of dirs) {
     const path = join(dir, "package.json");
     const manifest = dir === root ? rootManifest : readManifest(path);
+    migratedManifests.add(path);
 
     if (!notOwn.test(`${rel(dir)}/`) && needsNode(manifest)) repoNeedsNode = true;
+
+    // @expo/fingerprint ignores `**/node_modules/**/node_modules/**`, every path in pnpm's
+    // node_modules/.pnpm, so it hashed no native module until Bun's flat layout.
+    const policy = fromPnpm && isExpoApp(manifest) ? runtimeVersionPolicy(dir) : "other";
+
+    if (policy === "fingerprint") {
+      leftover(
+        "Expo apps whose fingerprint runtime version changes (the fingerprint now hashes their native modules: ship new store builds; installed apps get no OTA update until they install one)",
+        rel(path),
+      );
+    } else if (policy === "unknown") {
+      leftover(
+        'Expo apps to check the runtime-version policy of (with policy "fingerprint" the runtime version changes, because the fingerprint now hashes their native modules)',
+        rel(path),
+      );
+    }
+
+    if (has(manifest, "alchemy") && !has(manifest, "@effect/platform-bun")) {
+      alchemyWithoutPlatformBun.push(path);
+    }
 
     if (manifest["packageManager"] !== undefined) {
       delete manifest["packageManager"];
@@ -509,7 +632,10 @@ const migrateRoot = async (root: string) => {
       (file) =>
         /\.(ts|tsx|mts|cts|js|jsx|mjs)$/.test(file) &&
         packageDir(join(repo, file)) === dir &&
-        /["']#\//.test(read(join(repo, file))),
+        // A specifier, not any string: JSON schema's `$ref: "#/$defs/…"` is no import.
+        /\b(from|import|require)(\s|\/\*([^*]|\*(?!\/))*\*\/)*\(?(\s|\/\*([^*]|\*(?!\/))*\*\/)*["']#\//.test(
+          read(join(repo, file)),
+        ),
     );
 
     if (hashImporter !== undefined) {
@@ -534,11 +660,33 @@ const migrateRoot = async (root: string) => {
       }
     }
 
-    if (hasTsconfig && !isExpoApp(manifest)) {
+    // Node's engine stays only where Node users get the code: a published package. Expo and
+    // Electron apps keep Node's types too, because they run on Node.
+    if (!isPublished(manifest) && manifest.engines?.["node"] !== undefined) {
+      delete manifest.engines["node"];
+
+      if (Object.keys(manifest.engines).length === 0) delete manifest.engines;
+      edited.add(manifest);
+    }
+
+    const onBun = !needsNode(manifest);
+
+    if (onBun && manifest.devDependencies?.["@types/node"] !== undefined) {
+      delete manifest.devDependencies["@types/node"];
+      edited.add(manifest);
+    }
+
+    if (hasTsconfig && onBun) {
       if (types === undefined) {
         tsconfig = addCompilerOption(tsconfig, "types", `["bun"]`);
       } else if (types.length === 0) {
         leftover("tsconfig types: [] left without bun (no runtime globals)", rel(tsconfigPath));
+      } else if (types.includes("node")) {
+        tsconfig = tsconfig.replace(/"types"\s*:\s*\[[^\]]*\]/, (list) =>
+          types.includes("bun")
+            ? list.replace(/"node"\s*,\s*|,?\s*"node"/, "")
+            : list.replace(/"node"/, '"bun"'),
+        );
       } else if (!types.includes("bun")) {
         tsconfig = tsconfig.replace(
           /("types"\s*:\s*\[)([^\]]*?)(\s*\])/,
@@ -592,6 +740,22 @@ const migrateRoot = async (root: string) => {
   // since bun.lock was saved".
   run(["bun", "install"], root);
 
+  // Bun runs only trustedDependencies' install scripts, so a script that ran before may be blocked now.
+  const untrusted = Bun.spawnSync(["bun", "pm", "untrusted"], { cwd: root });
+
+  if (untrusted.exitCode !== 0) {
+    leftover("bun pm untrusted failed (check blocked install scripts by hand)", rel(root));
+  }
+
+  for (const m of untrusted.stdout
+    .toString()
+    .matchAll(/^\.\/(?:\S*\/)?node_modules\/(\S+) @(\S+)\n((?: ».*\n?)*)/gm)) {
+    leftover(
+      "Install scripts Bun blocks (trustedDependencies lacks them; `bun pm trust <name>` the ones the package needs)",
+      `${rel(root)}: ${m[1]}@${m[2]} ${(m[3] ?? "").replaceAll(/\s*» /g, " ").trim()}`,
+    );
+  }
+
   // Only now, so a failed install leaves a run that can be repeated with the same report.
   rmSync(lockfile, { force: true });
   rmSync(workspaceFile, { force: true });
@@ -616,6 +780,15 @@ const nodeOnlyToolchain = new RegExp(
 const callThenBun = new RegExp(
   String.raw`(${sdkCall})(\s*\/\/\s*\{)([^{}]*?)\n?[ \t]*inherit\s*\(pkgs\)\s*bun\s*;([^{}]*)\}`,
   "g",
+);
+
+// The comment over that toolchain, which the rewrite makes wrong.
+// Each gap and the tail stay inside `#` lines, so a comment with no period leaves the Nix after it.
+const nodeOnlyComment = new RegExp(
+  `${"Bun installs the dependencies, so only Node comes from the SDK;".replaceAll(
+    " ",
+    String.raw`(?:[\t #]|\n[\t ]*#)+`,
+  )}${String.raw`(?:[^.\n]|\n[\t ]*#)*\.`}`,
 );
 
 const sdkCallMarker = /\/lib\/toolchain\.nix"|\blib\.toolchain\s*\{/g;
@@ -649,8 +822,9 @@ for (const file of files.filter((f) => f.endsWith(".nix") && !notOwn.test(f))) {
 
   if (!new RegExp(sdkCallMarker.source).test(text)) continue;
 
-  let rewritten = text
-    .replace(nodeOnlyToolchain, (whole: string, indent: string, call: string) => {
+  const nodeOnly = text.replace(
+    nodeOnlyToolchain,
+    (whole: string, indent: string, call: string) => {
       const open = call.lastIndexOf("{");
       const args = call.slice(open + 1, -1);
 
@@ -664,10 +838,16 @@ for (const file of files.filter((f) => f.endsWith(".nix") && !notOwn.test(f))) {
       const lines = statements.map((s) => `${indent}  ${s};`).join("\n");
 
       return `${indent}${call.slice(0, open).trimEnd()} {\n${lines}\n${indent}}`;
-    })
-    .replace(callThenBun, (_, call: string, open: string, before: string, after: string) =>
-      `${before}${after}`.trim() === "" ? call : `${call}${open}${before}${after}}`,
-    );
+    },
+  );
+
+  let rewritten = (
+    nodeOnly === text
+      ? text
+      : nodeOnly.replace(nodeOnlyComment, "bun.lock makes its toolchain Bun and Node.")
+  ).replace(callThenBun, (_, call: string, open: string, before: string, after: string) =>
+    `${before}${after}`.trim() === "" ? call : `${call}${open}${before}${after}}`,
+  );
 
   if (repoNeedsNode) {
     for (const m of editableCalls(rewritten).toReversed()) {
@@ -697,9 +877,27 @@ for (const file of files.filter(
   read(join(repo, file))
     .split("\n")
     .forEach((line, i) => {
-      if (/projects-sdk/.test(line) && /url/.test(line)) {
+      if (!/projects-sdk/.test(line) || !/url/.test(line)) return;
+
+      // `github:owner/projects-sdk/<ref>` or `…/projects-sdk(.git)?ref=<ref>`.
+      const ref =
+        /projects-sdk(?:\.git)?(?:\/|\?(?:[^"'\s]*&)?ref=)(?:refs\/tags\/)?([^"'\s&?]+)/.exec(
+          line,
+        )?.[1];
+
+      const version = /^v?(\d+)\.(\d+)\.(\d+)$/
+        .exec(ref ?? "")
+        ?.slice(1)
+        .map(Number);
+
+      if (version === undefined) {
         leftover(
-          "projects-sdk pins to move to a Bun-capable SDK (v0.7.0 once projects-sdk#14 merges; older SDKs need pnpm-lock.yaml)",
+          "projects-sdk pins to check (no version to compare; the SDK knows bun.lock from v0.7.0)",
+          `${file}:${i + 1}: ${line.trim()}`,
+        );
+      } else if (version[0] === 0 && (version[1] ?? 0) < 7) {
+        leftover(
+          "projects-sdk pins to move to a Bun-capable SDK (v0.7.0 or later; older SDKs need pnpm-lock.yaml)",
           `${file}:${i + 1}: ${line.trim()}`,
         );
       }
@@ -794,86 +992,265 @@ if (existsSync(ciPath)) {
 }
 
 // oxfmt rejects the package.json that `bun pm migrate` writes, and the edits above don't format.
-// Every changed file it formats, so a run after a failed one formats that one's edits too.
-const unformatted = git("ls-files", "--modified", "--others", "--exclude-standard").filter(
+// Every changed file it formats, so a run after a failed one formats that one's edits too. A fixture
+// or a package.json outside the migrated packages isn't the script's, and can be invalid on purpose.
+const changed = gitFiles("--modified", "--others", "--exclude-standard").filter(
   (file) =>
     /(^|\/)(package\.json|tsconfig\.json|bunfig\.toml)$|^\.calder\/ci\.ts$/.test(file) &&
     existsSync(join(repo, file)),
 );
 
+const notOurs = (file: string) =>
+  notOwn.test(file) || (file.endsWith("package.json") && !migratedManifests.has(join(repo, file)));
+
+for (const file of changed.filter(notOurs)) {
+  leftover("Changed files the script didn't write (not formatted)", file);
+}
+
+const unformatted = changed.filter((file) => !notOurs(file));
+
 if (unformatted.length > 0) {
   const vp = join(repo, "node_modules/.bin/vp");
 
-  if (existsSync(vp)) run([vp, "fmt", ...unformatted], repo);
-  else for (const file of unformatted) leftover("Files to format by hand (no vp)", file);
+  if (existsSync(vp)) {
+    run([vp, "fmt", ...unformatted], repo);
+  } else {
+    // package.json takes JSON.stringify's layout in oxfmt and prettier. tsconfig.json can carry
+    // comments, which JSON.stringify drops.
+    for (const file of unformatted) {
+      const path = join(repo, file);
+
+      if (file.endsWith("package.json")) writeManifest(path, readManifest(path));
+      else leftover("Files left as the script wrote them (no vp to format them)", file);
+    }
+  }
 }
 
-// Every tracked text file, after the edits above, for what only a person can move.
+// Every text file git doesn't ignore, after the edits above, for what only a person can move.
 const mentions = new Map<string, number[]>();
 
-/** The `effect@<version>` in the bun.lock of the root that holds `path`. */
-const lockedEffect = (path: string) => {
-  const root = roots
+/** The install root that holds `path`: the deepest directory with its own lockfile. */
+const rootOf = (path: string) =>
+  roots
     .filter((r) => path.startsWith(`${r}/`))
     .reduce((a, b) => (b.length > a.length ? b : a), repo);
 
-  const lockfile = join(root, "bun.lock");
+/** The `effect@<version>` in the bun.lock of the root that holds `path`. */
+const lockedEffect = (path: string) => {
+  const lockfile = join(rootOf(path), "bun.lock");
 
   if (!existsSync(lockfile)) return "no bun.lock";
 
   return /^\s*"effect": \["(effect@[^"]+)"/m.exec(read(lockfile))?.[1] ?? "no effect in bun.lock";
 };
 
-for (const file of git("ls-files")) {
-  const path = join(repo, file);
+const hasPatches = files.some((file) => /(^|\/)patches\/[^/]+\.patch$/.test(file));
 
-  if (!existsSync(path) || /(^|\/)(bun\.lock|pnpm-lock\.yaml)$/.test(file)) continue;
+/** The `{ … }` around `index` in a Nix file, as offsets of its braces. */
+const enclosingBraces = (text: string, index: number) => {
+  let depth = 0;
+  let open = -1;
+
+  for (let i = index; i >= 0 && open === -1; i--) {
+    if (text[i] === "}") depth++;
+    else if (text[i] === "{" && depth-- === 0) open = i;
+  }
+
+  if (open === -1) return undefined;
+  depth = 0;
+
+  for (let i = open; i < text.length; i++) {
+    if (text[i] === "{") depth++;
+    else if (text[i] === "}" && --depth === 0) return { open, close: i };
+  }
+
+  return undefined;
+};
+
+/**
+ * Each devenv task in a Nix file that installs dependencies: the install's line, the task's lines,
+ * and what it lacks to install over a checkout that pnpm installed.
+ */
+const installTasks = (text: string) =>
+  [...text.matchAll(/\b(pnpm|bun)\s+install\b/g)].flatMap((m) => {
+    // A comment, such as the guard's "a pnpm install's node_modules", is no install.
+    if (text.slice(text.lastIndexOf("\n", m.index) + 1, m.index).includes("#")) return [];
+
+    const braces = enclosingBraces(text, m.index);
+    const task = braces === undefined ? "" : text.slice(braces.open, braces.close + 1);
+    const watched = /\bexecIfModified\s*=\s*\[([^\]]*)\]/.exec(task)?.[1];
+
+    if (braces === undefined || watched === undefined) return [];
+
+    const entries = [...watched.matchAll(/"([^"]*)"/g)].map((e) => e[1] ?? "");
+    const lacks: string[] = [];
+
+    if (m[1] === "pnpm") lacks.push("`bun install --frozen-lockfile` in place of pnpm install");
+
+    if (!/node_modules\/\.pnpm/.test(task) || !/\brm -rf node_modules\b/.test(task)) {
+      lacks.push(
+        "`if [ -d node_modules/.pnpm ]; then rm -rf node_modules; fi` before the install (an existing checkout keeps pnpm's node_modules)",
+      );
+    }
+
+    const watch = (entry: string, present: boolean) => {
+      if (!present) lacks.push(`${entry} in execIfModified`);
+    };
+
+    watch('"bun.lock"', entries.includes("bun.lock"));
+    watch('"bunfig.toml"', entries.includes("bunfig.toml"));
+
+    if (hasPatches)
+      watch(
+        "the patch files",
+        entries.some((e) => e.includes("patch")),
+      );
+
+    for (const entry of entries.filter((e) => /pnpm-(lock|workspace)\.yaml$/.test(e))) {
+      lacks.push(`no "${entry}" in execIfModified`);
+    }
+
+    if (entries.some((e) => e.endsWith(".modules.yaml"))) {
+      lacks.push(
+        "a bin Bun links, such as node_modules/.bin/<bin>, in execIfModified in place of pnpm's node_modules/.modules.yaml",
+      );
+    }
+
+    return [
+      {
+        line: lineOf(text, m.index),
+        lines: [lineOf(text, braces.open), lineOf(text, braces.close)] as const,
+        lacks,
+      },
+    ];
+  });
+
+// Where the Alchemy CLI runs on Bun, by install root: Calder's `runner: "bun"`, or `bun alchemy` or
+// `--bun` in a script or a doc. `bunx alchemy` runs the bin's Node shebang when Node is on PATH.
+const alchemyOnBun = new Map<string, string[]>();
+
+for (const file of gitFiles("--cached", "--others", "--exclude-standard")) {
+  const path = join(repo, file);
+  const own = !notOwn.test(file);
+
+  if (own && /(^|\/)package-lock\.json$/.test(file) && existsSync(path)) {
+    leftover("npm lockfiles (Bun installs from bun.lock; delete them)", file);
+  }
+
+  if (!existsSync(path) || /(^|\/)(bun\.lock|pnpm-lock\.yaml|package-lock\.json)$/.test(file)) {
+    continue;
+  }
+
   const bytes = readFileSync(path);
 
   if (bytes.length > 1_000_000 || bytes.includes(0)) continue;
-  bytes
-    .toString("utf8")
-    .split("\n")
-    .forEach((line, i) => {
-      const at = `${file}:${i + 1}`;
+  const text = bytes.toString("utf8");
+  const tasks = file.endsWith(".nix") ? installTasks(text) : [];
+  // A file that calls the SDK's toolchain overrides its Node on purpose, as typeflake's npm does.
+  const handMadeShell = file.endsWith(".nix") && !new RegExp(sdkCallMarker.source).test(text);
+  // `with pkgs;` brings a bare `nodejs` into scope.
+  const withPkgs = handMadeShell && /\bwith\s+pkgs\s*;/.test(text);
 
-      const own = !notOwn.test(file);
+  text.split("\n").forEach((line, i) => {
+    const at = `${file}:${i + 1}`;
 
-      if (own && i === 0 && /^#!.*\bnode\b/.test(line)) {
-        leftover("Shebangs that run node", `${at}: ${line.trim()}`);
-      } else if (
-        own &&
-        /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(file) &&
-        /["']@effect\/platform-node(\/[^"']*)?["']/.test(line)
-      ) {
+    // A task's install, pnpm files and guard go to the task's entry, and its comments need no
+    // work; another pnpm command in it, such as `pnpm run generate`, is still a mention.
+    const taskPnpm = /\bpnpm\s+install\b|pnpm-(lock|workspace)\.yaml|node_modules\/\.pnpm/g;
+    const inTaskLines = tasks.some((t) => i + 1 >= t.lines[0] && i + 1 <= t.lines[1]);
+    const comment = /^\s*#/.test(line);
+    const inTask = inTaskLines && (comment || new RegExp(taskPnpm.source).test(line));
+
+    const mentionsPnpm = inTaskLines
+      ? !comment && /\bpnpm/i.test(line.replace(taskPnpm, ""))
+      : /\bpnpm/i.test(line);
+
+    const mention = () => mentions.set(file, [...(mentions.get(file) ?? []), i + 1]);
+
+    if (
+      /\bbun\s+(run\s+)?alchemy\b|\bbunx?\s+(-\S+\s+)*--bun\s+(-\S+\s+|run\s+)*alchemy\b/.test(
+        line,
+      ) ||
+      (file === ".calder/ci.ts" && /\brunner:\s*["']bun["']/.test(line))
+    ) {
+      const root = rootOf(path);
+      alchemyOnBun.set(root, [...(alchemyOnBun.get(root) ?? []), at]);
+    }
+
+    if (own && i === 0 && /^#!.*\bnode\b/.test(line)) {
+      leftover("Shebangs that run node", `${at}: ${line.trim()}`);
+    } else if (
+      own &&
+      /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(file) &&
+      /["']@effect\/platform-node(\/[^"']*)?["']/.test(line)
+    ) {
+      leftover(
+        "@effect/platform-node imports (add @effect/platform-bun at the effect version bun.lock has; the newest platform-bun can want a newer effect)",
+        `${at}: ${line.trim()} (${lockedEffect(path)})`,
+      );
+    } else if (file.endsWith(".nix") && /\b(fetchPnpmDeps|pnpmConfigHook)\b/.test(line)) {
+      leftover(
+        'fetchPnpmDeps and pnpmConfigHook call sites (use fetchBunDeps with os = "*"; cpu = "*" for one hash on every system, and bunConfigHook: projects-sdk docs/toolchain.md, "A Bun project\'s release")',
+        `${at}: ${line.trim()}`,
+      );
+    } else if (file.endsWith(".nix") && !inTask && /pnpm-(lock|workspace)\.yaml/.test(line)) {
+      leftover("Nix files that name pnpm files", `${at}: ${line.trim()}`);
+    } else if (
+      file.endsWith(".nix") &&
+      /make(Binary)?Wrapper/.test(line) &&
+      /\bnode(js[\w-]*)?\b/.test(line)
+    ) {
+      leftover(
+        "makeWrapper lines that use node (wrap `bun --config=/dev/null --no-env-file <entry>`, or Bun loads the caller's bunfig.toml and .env)",
+        `${at}: ${line.trim()}`,
+      );
+    } else if (
+      file.endsWith(".nix") &&
+      /\b(buildNpmPackage|fetchNpmDeps|npmConfigHook)\b/.test(line)
+    ) {
+      leftover(
+        'buildNpmPackage call sites (build with stdenvNoCC.mkDerivation, fetchBunDeps with os = "*"; cpu = "*" and bunConfigHook: projects-sdk docs/toolchain.md, "A Bun project\'s release")',
+        `${at}: ${line.trim()}`,
+      );
+    } else if (
+      handMadeShell &&
+      (/(?<![\w.-])((pkgs\.)?(nodejs(-slim)?|pnpm)_\d+|pkgs\.(nodejs(-slim)?|pnpm))(?![\w.-])/.test(
+        line,
+      ) ||
+        (withPkgs && /(?<![\w.-])nodejs(-slim)?(?![\w.-])/.test(line.replace(/#.*/, ""))))
+    ) {
+      leftover(
+        `Node or pnpm from nixpkgs (take the SDK's toolchain instead, as \`builtins.attrValues (projects-sdk.lib.toolchain { inherit pkgs; root = ./.;${repoNeedsNode ? " realNode = true;" : ""} })\`)`,
+        `${at}: ${line.trim()}`,
+      );
+    } else if (tasks.some((t) => t.line === i + 1)) {
+      for (const task of tasks.filter((t) => t.line === i + 1 && t.lacks.length > 0)) {
         leftover(
-          "@effect/platform-node imports (add @effect/platform-bun at the effect version bun.lock has; the newest platform-bun can want a newer effect)",
-          `${at}: ${line.trim()} (${lockedEffect(path)})`,
+          "devenv tasks that install dependencies, with what they lack (as hopwatch#18 has it)",
+          `${at}: ${line.trim()} (lacks ${task.lacks.join("; ")})`,
         );
-      } else if (file.endsWith(".nix") && /\b(fetchPnpmDeps|pnpmConfigHook)\b/.test(line)) {
-        leftover(
-          'fetchPnpmDeps and pnpmConfigHook call sites (use fetchBunDeps with os = "*"; cpu = "*" for one hash on every system, and bunConfigHook: projects-sdk docs/toolchain.md, "A Bun project\'s release")',
-          `${at}: ${line.trim()}`,
-        );
-      } else if (file.endsWith(".nix") && /pnpm-(lock|workspace)\.yaml/.test(line)) {
-        leftover("Nix files that name pnpm files", `${at}: ${line.trim()}`);
-      } else if (
-        file.endsWith(".nix") &&
-        /make(Binary)?Wrapper/.test(line) &&
-        /\bnode(js[\w-]*)?\b/.test(line)
-      ) {
-        leftover(
-          "makeWrapper lines that use node (wrap `bun --config=/dev/null --no-env-file <entry>`, or Bun loads the caller's bunfig.toml and .env)",
-          `${at}: ${line.trim()}`,
-        );
-      } else if (/\bpnpm/i.test(line)) {
-        mentions.set(file, [...(mentions.get(file) ?? []), i + 1]);
       }
-    });
+
+      if (mentionsPnpm) mention();
+    } else if (mentionsPnpm) {
+      mention();
+    }
+  });
 }
 
 for (const [file, lines] of mentions) {
   leftover("Other mentions of pnpm", `${file}:${lines.join(",")}`);
+}
+
+for (const path of alchemyWithoutPlatformBun) {
+  const onBun = alchemyOnBun.get(rootOf(path));
+
+  if (onBun !== undefined) {
+    leftover(
+      "Alchemy on Bun without @effect/platform-bun (Alchemy beta.88 exits 1 under Bun without it; add it at the effect version bun.lock has)",
+      `${rel(path)} (${lockedEffect(path)}; runs on Bun at ${onBun.join(", ")})`,
+    );
+  }
 }
 
 const tsconfigsOutsidePackages = files.filter(
