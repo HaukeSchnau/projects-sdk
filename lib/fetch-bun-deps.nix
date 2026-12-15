@@ -17,6 +17,9 @@
   # gives every system the same hash.
   os ? stdenvNoCC.hostPlatform.node.platform,
   cpu ? stdenvNoCC.hostPlatform.node.arch,
+  # The libc whose optional dependencies the cache holds: Nix's glibc, or every libc when `os` is
+  # `"*"`. It is always passed, because Bun's own default is glibc on Linux but every libc on Darwin.
+  libc ? if os == "*" then "*" else "glibc",
 }:
 stdenvNoCC.mkDerivation {
   pname = "${pname}-bun-deps";
@@ -32,10 +35,14 @@ stdenvNoCC.mkDerivation {
     # A workspace whose packages are all local fetches nothing, and Bun creates no cache.
     mkdir -p $out
     BUN_INSTALL_CACHE_DIR=$out bun install --frozen-lockfile --ignore-scripts --no-progress \
-      --os=${lib.escapeShellArg os} --cpu=${lib.escapeShellArg cpu} --backend=copyfile
+      --os=${lib.escapeShellArg os} --cpu=${lib.escapeShellArg cpu} --libc=${lib.escapeShellArg libc} \
+      --backend=copyfile
     # Bun indexes its cache with absolute symlinks into it, which would tie the hash to the path. An
     # install finds the packages without them.
     find $out -type l -delete
+    # Bun extracts into $out/.tmp only when its temp dir is on another mount than the cache, and
+    # leaves it behind empty. Removing it keeps the builder's mounts out of the hash.
+    rm -rf $out/.tmp
     runHook postBuild
   '';
 

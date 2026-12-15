@@ -76,13 +76,17 @@ bunConfigHook = pkgs.callPackage "${sdk}/lib/bun-config-hook.nix" { };
   `bun.lock` changes the hash.
 - `os` and `cpu` name the platform whose optional dependencies the cache holds, such as the
   `@tsrs/linux-x64` build of tsrs. They default to the platform the release is built for, so each
-  system has its own hash. With `os = "*"` and `cpu = "*"`, the cache holds every platform's builds
-  and every system shares one hash.
+  system has its own hash. With `os = "*"` and `cpu = "*"`, the cache holds every platform's builds,
+  for glibc and musl alike, and Linux and Darwin share one hash. This holds since v0.8.0. Before,
+  a fetch on Linux left out musl builds and a fetch on Darwin kept them.
+- `libc` names the libc of those builds. It defaults to `"*"` when `os` is `"*"`, and to `"glibc"`,
+  Nix's libc, otherwise.
 
 The fetch runs `bun install --frozen-lockfile --ignore-scripts`, so no package's install script
 runs. Bun indexes its cache with symlinks that hold the cache's absolute path. The fetch deletes
 them, because they would make the hash depend on the path, and an install finds the packages without
-them.
+them. It also deletes the empty `.tmp` directory that Bun leaves in the cache when its temporary
+directory is on another mount, so the builder's mounts don't change the hash either.
 
 ### bunConfigHook
 

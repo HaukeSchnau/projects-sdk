@@ -4,6 +4,9 @@
   "dependencies": {
     "semver": "7.7.2"
   },
+  "optionalDependencies": {
+    "@napi-rs/nice-linux-x64-musl": "1.1.1"
+  },
   "patchedDependencies": {
     "semver@7.7.2": "patches/semver@7.7.2.patch"
   }
