@@ -1,0 +1,10 @@
+{
+  "name": "toolchain-fixture",
+  "private": true,
+  "dependencies": {
+    "semver": "7.7.2"
+  },
+  "patchedDependencies": {
+    "semver@7.7.2": "patches/semver@7.7.2.patch"
+  }
+}
