@@ -410,6 +410,9 @@ const inlineCatalog = (manifest: Manifest, path: string) => {
 };
 
 const edited = new Set<Manifest>();
+
+// The package.json of every package a root migrated: the only ones the no-vp fallback rewrites.
+const migratedManifests = new Set<string>();
 const alchemyWithoutPlatformBun: string[] = [];
 let repoNeedsNode = false;
 
@@ -526,6 +529,7 @@ const migrateRoot = async (root: string) => {
   for (const dir of dirs) {
     const path = join(dir, "package.json");
     const manifest = dir === root ? rootManifest : readManifest(path);
+    migratedManifests.add(path);
 
     if (!notOwn.test(`${rel(dir)}/`) && needsNode(manifest)) repoNeedsNode = true;
 
@@ -593,7 +597,9 @@ const migrateRoot = async (root: string) => {
         /\.(ts|tsx|mts|cts|js|jsx|mjs)$/.test(file) &&
         packageDir(join(repo, file)) === dir &&
         // A specifier, not any string: JSON schema's `$ref: "#/$defs/…"` is no import.
-        /\b(from|import|require)\s*\(?\s*["']#\//.test(read(join(repo, file))),
+        /\b(from|import|require)(\s|\/\*([^*]|\*(?!\/))*\*\/)*\(?(\s|\/\*([^*]|\*(?!\/))*\*\/)*["']#\//.test(
+          read(join(repo, file)),
+        ),
     );
 
     if (hashImporter !== undefined) {
@@ -741,11 +747,12 @@ const callThenBun = new RegExp(
 );
 
 // The comment over that toolchain, which the rewrite makes wrong.
+// Each gap and the tail stay inside `#` lines, so a comment with no period leaves the Nix after it.
 const nodeOnlyComment = new RegExp(
-  "Bun installs the dependencies, so only Node comes from the SDK;[^.]*\\.".replaceAll(
+  `${"Bun installs the dependencies, so only Node comes from the SDK;".replaceAll(
     " ",
-    "[\\s#]+",
-  ),
+    String.raw`(?:[\t #]|\n[\t ]*#)+`,
+  )}${String.raw`(?:[^.\n]|\n[\t ]*#)*\.`}`,
 );
 
 const sdkCallMarker = /\/lib\/toolchain\.nix"|\blib\.toolchain\s*\{/g;
@@ -949,12 +956,22 @@ if (existsSync(ciPath)) {
 }
 
 // oxfmt rejects the package.json that `bun pm migrate` writes, and the edits above don't format.
-// Every changed file it formats, so a run after a failed one formats that one's edits too.
-const unformatted = gitFiles("--modified", "--others", "--exclude-standard").filter(
+// Every changed file it formats, so a run after a failed one formats that one's edits too. A fixture
+// or a package.json outside the migrated packages isn't the script's, and can be invalid on purpose.
+const changed = gitFiles("--modified", "--others", "--exclude-standard").filter(
   (file) =>
     /(^|\/)(package\.json|tsconfig\.json|bunfig\.toml)$|^\.calder\/ci\.ts$/.test(file) &&
     existsSync(join(repo, file)),
 );
+
+const notOurs = (file: string) =>
+  notOwn.test(file) || (file.endsWith("package.json") && !migratedManifests.has(join(repo, file)));
+
+for (const file of changed.filter(notOurs)) {
+  leftover("Changed files the script didn't write (not formatted)", file);
+}
+
+const unformatted = changed.filter((file) => !notOurs(file));
 
 if (unformatted.length > 0) {
   const vp = join(repo, "node_modules/.bin/vp");
@@ -973,16 +990,18 @@ if (unformatted.length > 0) {
   }
 }
 
-// Every tracked text file, after the edits above, for what only a person can move.
+// Every text file git doesn't ignore, after the edits above, for what only a person can move.
 const mentions = new Map<string, number[]>();
 
-/** The `effect@<version>` in the bun.lock of the root that holds `path`. */
-const lockedEffect = (path: string) => {
-  const root = roots
+/** The install root that holds `path`: the deepest directory with its own lockfile. */
+const rootOf = (path: string) =>
+  roots
     .filter((r) => path.startsWith(`${r}/`))
     .reduce((a, b) => (b.length > a.length ? b : a), repo);
 
-  const lockfile = join(root, "bun.lock");
+/** The `effect@<version>` in the bun.lock of the root that holds `path`. */
+const lockedEffect = (path: string) => {
+  const lockfile = join(rootOf(path), "bun.lock");
 
   if (!existsSync(lockfile)) return "no bun.lock";
 
@@ -1070,10 +1089,11 @@ const installTasks = (text: string) =>
     ];
   });
 
-// Where the Alchemy CLI runs on Bun: Calder's `runner: "bun"`, or `bun alchemy` in a script or a doc.
-const alchemyOnBun: string[] = [];
+// Where the Alchemy CLI runs on Bun, by install root: Calder's `runner: "bun"`, or `bun alchemy` or
+// `--bun` in a script or a doc. `bunx alchemy` runs the bin's Node shebang when Node is on PATH.
+const alchemyOnBun = new Map<string, string[]>();
 
-for (const file of gitFiles()) {
+for (const file of gitFiles("--cached", "--others", "--exclude-standard")) {
   const path = join(repo, file);
   const own = !notOwn.test(file);
 
@@ -1092,6 +1112,8 @@ for (const file of gitFiles()) {
   const tasks = file.endsWith(".nix") ? installTasks(text) : [];
   // A file that calls the SDK's toolchain overrides its Node on purpose, as typeflake's npm does.
   const handMadeShell = file.endsWith(".nix") && !new RegExp(sdkCallMarker.source).test(text);
+  // `with pkgs;` brings a bare `nodejs` into scope.
+  const withPkgs = handMadeShell && /\bwith\s+pkgs\s*;/.test(text);
 
   text.split("\n").forEach((line, i) => {
     const at = `${file}:${i + 1}`;
@@ -1099,10 +1121,13 @@ for (const file of gitFiles()) {
     const inTask = tasks.some((t) => i + 1 >= t.lines[0] && i + 1 <= t.lines[1]);
 
     if (
-      /\bbunx?\s+(run\s+)?(--bun\s+)?alchemy\b/.test(line) ||
+      /\bbun\s+(run\s+)?alchemy\b|\bbunx?\s+(-\S+\s+)*--bun\s+(-\S+\s+|run\s+)*alchemy\b/.test(
+        line,
+      ) ||
       (file === ".calder/ci.ts" && /\brunner:\s*["']bun["']/.test(line))
     ) {
-      alchemyOnBun.push(at);
+      const root = rootOf(path);
+      alchemyOnBun.set(root, [...(alchemyOnBun.get(root) ?? []), at]);
     }
 
     if (own && i === 0 && /^#!.*\bnode\b/.test(line)) {
@@ -1142,9 +1167,10 @@ for (const file of gitFiles()) {
       );
     } else if (
       handMadeShell &&
-      /(?<![\w.-])((pkgs\.)?(nodejs(-slim)?|pnpm)_\d+|pkgs\.(nodejs(-slim)?|pnpm))(?![\w.-])/.test(
+      (/(?<![\w.-])((pkgs\.)?(nodejs(-slim)?|pnpm)_\d+|pkgs\.(nodejs(-slim)?|pnpm))(?![\w.-])/.test(
         line,
-      )
+      ) ||
+        (withPkgs && /(?<![\w.-])nodejs(-slim)?(?![\w.-])/.test(line.replace(/#.*/, ""))))
     ) {
       leftover(
         `Node or pnpm from nixpkgs (take the SDK's toolchain instead, as \`builtins.attrValues (projects-sdk.lib.toolchain { inherit pkgs; root = ./.;${repoNeedsNode ? " realNode = true;" : ""} })\`)`,
@@ -1167,11 +1193,13 @@ for (const [file, lines] of mentions) {
   leftover("Other mentions of pnpm", `${file}:${lines.join(",")}`);
 }
 
-if (alchemyOnBun.length > 0) {
-  for (const path of alchemyWithoutPlatformBun) {
+for (const path of alchemyWithoutPlatformBun) {
+  const onBun = alchemyOnBun.get(rootOf(path));
+
+  if (onBun !== undefined) {
     leftover(
       "Alchemy on Bun without @effect/platform-bun (Alchemy beta.88 exits 1 under Bun without it; add it at the effect version bun.lock has)",
-      `${rel(path)} (${lockedEffect(path)}; runs on Bun at ${alchemyOnBun.join(", ")})`,
+      `${rel(path)} (${lockedEffect(path)}; runs on Bun at ${onBun.join(", ")})`,
     );
   }
 }

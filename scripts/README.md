@@ -67,7 +67,9 @@ Then it:
   `@calder-ci/std` import, and gives `Expo.testflight` and `Expo.playInternal` `packageManager:
   "bun"`.
 - Formats every JSON, TOML and TypeScript file it changed with `vp fmt`. Without `vp` it writes
-  each `package.json` in JSON.stringify's layout and reports the other files as unformatted.
+  each `package.json` in JSON.stringify's layout and reports the other files as unformatted. It
+  leaves fixtures, and any `package.json` outside the packages it migrated, as they are and reports
+  them.
 
 It ends with a report of what it couldn't map: pnpm settings with no Bun equivalent, comments lost
 with `pnpm-workspace.yaml`, the pins to move, Nix files and scripts that use pnpm or node, and
@@ -84,7 +86,7 @@ every other mention of pnpm. Some entries come with the usual fix:
 - A `package-lock.json` still on disk, or a `buildNpmPackage` call site: delete the npm lockfile, and build with
   `fetchBunDeps` and `bunConfigHook` as for `fetchPnpmDeps`.
 - A Nix file that takes `nodejs_24`, `pnpm_11` or another Node or pnpm from nixpkgs without calling
-  the SDK: the SDK's toolchain call that replaces it.
+  the SDK, or a bare `nodejs` under `with pkgs;`: the SDK's toolchain call that replaces it.
 - A devenv task that installs dependencies, with only what it lacks: `bun install` in place of
   `pnpm install`; removing `node_modules` when `node_modules/.pnpm` exists, because an existing
   checkout keeps pnpm's; and `bun.lock`, `bunfig.toml`, the patch files and a bin Bun links in
@@ -95,8 +97,9 @@ every other mention of pnpm. Some entries come with the usual fix:
   in pnpm's `node_modules/.pnpm` and now hashes the native modules. It needs new store builds, and
   installed apps get no OTA update until they install one. An `app.config.*` that sets
   `runtimeVersion` another way, or has no static config under it, is reported to check.
-- An Alchemy stack that runs on Bun (`runner: "bun"`, or `bun alchemy` in a script or doc) without
-  `@effect/platform-bun`: Alchemy beta.88 exits 1 under Bun without it.
+- An Alchemy stack that runs on Bun (`runner: "bun"`, or `bun alchemy` or `bun --bun` in a script
+  or doc of the same install root) without `@effect/platform-bun`: Alchemy beta.88 exits 1 under
+  Bun without it. `bunx alchemy` doesn't count: with Node on PATH, the bin's Node shebang runs it.
 
 It also lists `#!/usr/bin/env node` shebangs and `node` in package.json scripts, but not prose.
 Work through the report by hand, then run `bun run check`.
