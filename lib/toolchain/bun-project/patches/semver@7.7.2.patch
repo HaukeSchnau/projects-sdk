@@ -1,0 +1,10 @@
+diff --git a/bin/semver.js b/bin/semver.js
+index dbb1bf534ec72246c07ee57bbd8759a5e509d9e6..bf8d7889c7bfcbdc25ad446465eefa991689e3b1 100755
+--- a/bin/semver.js
++++ b/bin/semver.js
+@@ -1,4 +1,5 @@
+ #!/usr/bin/env node
++// patched by the toolchain check
+ // Standalone semver comparison program.
+ // Exits successfully and prints matching version(s) if
+ // any supplied version is valid and passes all tests.
