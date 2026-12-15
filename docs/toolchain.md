@@ -79,8 +79,18 @@ bunConfigHook = pkgs.callPackage "${sdk}/lib/bun-config-hook.nix" { };
   system has its own hash. With `os = "*"` and `cpu = "*"`, the cache holds every platform's builds,
   for glibc and musl alike, and Linux and Darwin share one hash. This holds since v0.8.0. Before,
   a fetch on Linux left out musl builds and a fetch on Darwin kept them.
-- `libc` names the libc of those builds. It defaults to `"*"` when `os` is `"*"`, and to `"glibc"`,
-  Nix's libc, otherwise.
+- `libc` names the libc of those builds. It defaults to `"glibc"`, Nix's libc, when `os` is
+  `"linux"`, and to `"*"` otherwise. A release for a musl system passes `libc = "musl"`. Bun reads
+  the flag since 1.4.4.
+
+The shared hash covers registry packages, and holds only while these stay the same:
+
+- **Bun's version.** Bun names its cache directories by version, so a nixpkgs update that moves Bun
+  changes the hash. The fetch and the hook both take `bun` from `pkgs`, so they always agree.
+- **The downloads.** Bun exits successfully when an optional package fails to download, and the
+  cache then lacks it. A hash mismatch after a registry hiccup goes away on a retry.
+- **Git dependencies.** For a `git` dependency Bun caches a bare clone of the whole repository, so a
+  new branch upstream changes the hash even though the locked commit doesn't move.
 
 The fetch runs `bun install --frozen-lockfile --ignore-scripts`, so no package's install script
 runs. Bun indexes its cache with symlinks that hold the cache's absolute path. The fetch deletes

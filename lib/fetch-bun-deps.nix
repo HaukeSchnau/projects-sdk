@@ -17,9 +17,10 @@
   # gives every system the same hash.
   os ? stdenvNoCC.hostPlatform.node.platform,
   cpu ? stdenvNoCC.hostPlatform.node.arch,
-  # The libc whose optional dependencies the cache holds: Nix's glibc, or every libc when `os` is
-  # `"*"`. It is always passed, because Bun's own default is glibc on Linux but every libc on Darwin.
-  libc ? if os == "*" then "*" else "glibc",
+  # The libc whose optional dependencies the cache holds: Nix's glibc for a Linux target, every libc
+  # otherwise. It is always passed, because Bun's own default is glibc on Linux but every libc on
+  # Darwin. A musl target passes `"musl"`.
+  libc ? if os == "linux" then "glibc" else "*",
 }:
 stdenvNoCC.mkDerivation {
   pname = "${pname}-bun-deps";
