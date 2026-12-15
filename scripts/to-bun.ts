@@ -266,6 +266,19 @@ const expoRuntimeVersions = (config: Json | undefined): Json[] => {
 const isFingerprint = (version: Json) =>
   version instanceof Object && !Array.isArray(version) && version["policy"] === "fingerprint";
 
+/** The text between the `(` that ends before `start` and its matching `)`. */
+const callArguments = (text: string, start: number) => {
+  let depth = 1;
+  let at = start;
+
+  for (; at < text.length && depth > 0; at++) {
+    if (text[at] === "(") depth++;
+    else if (text[at] === ")") depth--;
+  }
+
+  return text.slice(start, at - 1);
+};
+
 /**
  * An Expo app's runtime-version policy, from app.json or app.config.json, which Expo hands a
  * dynamic app.config.* as `config`. A static config that isn't JSON (Expo reads JSON5), a dynamic
@@ -295,12 +308,13 @@ const runtimeVersionPolicy = (dir: string): "fingerprint" | "other" | "unknown" 
 
   const dynamic = read(dynamicPath).replace(/\/\*[^]*?\*\/|(^|\s)\/\/.*/g, "$1");
 
-  // A call that takes the config, such as `withRuntime({ ...config })`, and a spread of anything
-  // but `config` or one of its fields can set runtimeVersion out of sight.
-  const callsWithConfig = [
-    ...dynamic.matchAll(/([\w$]+)\s*\(\s*[({]|([\w$]+)\s*\(\s*config\b/g),
-  ].some(
-    (m) => !/^(default|function|return|await|if|for|while|switch|catch)$/.test(m[1] ?? m[2] ?? ""),
+  // A call whose arguments mention the config, such as `withRuntime({ ...config })` or
+  // `withX(({ config }) => …)`, and a spread of anything but `config` or one of its fields can set
+  // runtimeVersion out of sight.
+  const callsWithConfig = [...dynamic.matchAll(/([\w$]+)\s*\(/g)].some(
+    (m) =>
+      !/^(default|function|return|await|if|for|while|switch|catch)$/.test(m[1] ?? "") &&
+      /\bconfig\b/.test(callArguments(dynamic, m.index + m[0].length)),
   );
 
   if (callsWithConfig || /\.\.\.(?!\s*config(\??\.[\w$]+)*\s*[,}\s])/.test(dynamic)) {
