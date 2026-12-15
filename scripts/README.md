@@ -26,7 +26,8 @@ report so far and can run again.
 The result needs two things the repository's pins name:
 
 - **projects-sdk v0.7.0 or later** (projects-sdk#14) in `flake.nix` and `devenv.yaml`. Older SDKs
-  look for `pnpm-lock.yaml` and fail on a Bun project. The report lists the pins to move.
+  look for `pnpm-lock.yaml` and fail on a Bun project. The report lists the pins older than
+  v0.7.0 to move, and the pins with no version, such as a branch or a commit, to check.
 - **A Calder with calder#249.** `Bun.install` takes `platform` there, and the Expo store builds
   take `packageManager: "bun"`. `Npm.publish` packs with Bun when it finds `bun.lock`.
 
@@ -43,8 +44,8 @@ In each lockfile directory it:
 3. Sets `trustedDependencies` to the package names that `allowBuilds` sets to `true`, or to `[]`.
    A rule for one version or file goes to the report instead of trusting the whole package.
 4. Mirrors the package's `#/*` import into tsconfig `paths` when its code imports or exports a
-   `#/` specifier. Each package except Expo apps and packages published to npm (a `name` and no
-   `private: true`) gets `"bun"` in `types`, in place of `"node"`, and `@types/bun` in place of
+   `#/` specifier. Each package except Expo and Electron apps, which run on Node, and packages
+   published to npm (a `name` and no `private: true`) gets `"bun"` in `types`, in place of `"node"`, and `@types/bun` in place of
    `@types/node`. It leaves an explicit `types: []` alone and reports it. Every unpublished package
    drops `engines.node`. Published packages keep Node's engine and types, because they ship to
    Node users.
@@ -80,16 +81,20 @@ every other mention of pnpm. Some entries come with the usual fix:
   has, which the entry names. The newest platform-bun can want a newer effect.
 - A `prepare` that runs `effect-tsgo patch` without `--no-typescript` in a package with no
   `typescript` dependency. Its `bun install` fails until the flag is there.
-- A `package-lock.json`, or a `buildNpmPackage` call site: delete the npm lockfile, and build with
+- A `package-lock.json` still on disk, or a `buildNpmPackage` call site: delete the npm lockfile, and build with
   `fetchBunDeps` and `bunConfigHook` as for `fetchPnpmDeps`.
 - A Nix file that takes `nodejs_24`, `pnpm_11` or another Node or pnpm from nixpkgs without calling
   the SDK: the SDK's toolchain call that replaces it.
-- A devenv task that installs dependencies: an existing checkout keeps pnpm's `node_modules`, so
-  the task removes it when `node_modules/.pnpm` exists and reinstalls on `bunfig.toml` and patch
-  edits, as hopwatch#18 does.
-- An Expo app: its fingerprint runtime version changes, because the fingerprint ignored every path
+- A devenv task that installs dependencies, with only what it lacks: `bun install` in place of
+  `pnpm install`; removing `node_modules` when `node_modules/.pnpm` exists, because an existing
+  checkout keeps pnpm's; and `bun.lock`, `bunfig.toml`, the patch files and a bin Bun links in
+  `execIfModified`, in place of pnpm's files. A task that has them all, as hopwatch#18's does, isn't
+  reported.
+- An Expo app whose `runtimeVersion` has `policy: "fingerprint"` in `app.json`, `app.config.json`
+  or its `app.config.*`: its runtime version changes, because the fingerprint ignored every path
   in pnpm's `node_modules/.pnpm` and now hashes the native modules. It needs new store builds, and
-  installed apps get no OTA update until they install one.
+  installed apps get no OTA update until they install one. An `app.config.*` that sets
+  `runtimeVersion` another way, or has no static config under it, is reported to check.
 - An Alchemy stack that runs on Bun (`runner: "bun"`, or `bun alchemy` in a script or doc) without
   `@effect/platform-bun`: Alchemy beta.88 exits 1 under Bun without it.
 

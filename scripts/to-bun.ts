@@ -250,6 +250,53 @@ const isExpoApp = (manifest: Manifest) => has(manifest, "expo");
 const isPublished = (manifest: Manifest) =>
   manifest.name !== undefined && manifest.private !== true;
 
+const expoRuntimeVersions = (config: Json | undefined): Json[] => {
+  if (!(config instanceof Object) || Array.isArray(config)) return [];
+  const expo = config["expo"] instanceof Object ? config["expo"] : config;
+
+  if (Array.isArray(expo)) return [];
+
+  return [expo, expo["ios"], expo["android"]].flatMap((c) =>
+    c instanceof Object && !Array.isArray(c) && c["runtimeVersion"] !== undefined
+      ? [c["runtimeVersion"]]
+      : [],
+  );
+};
+
+const isFingerprint = (version: Json) =>
+  version instanceof Object && !Array.isArray(version) && version["policy"] === "fingerprint";
+
+/**
+ * An Expo app's runtime-version policy, from app.json or app.config.json, which Expo hands a
+ * dynamic app.config.* as `config`. A dynamic config that sets runtimeVersion itself, or has no
+ * static config under it, is "unknown".
+ */
+const runtimeVersionPolicy = (dir: string): "fingerprint" | "other" | "unknown" => {
+  const staticPath = ["app.config.json", "app.json"]
+    .map((name) => join(dir, name))
+    .find((path) => existsSync(path));
+
+  const dynamicPath = ["ts", "mts", "cts", "js", "mjs", "cjs"]
+    .map((ext) => join(dir, `app.config.${ext}`))
+    .find((path) => existsSync(path));
+
+  const config: Json = staticPath === undefined ? null : JSON.parse(read(staticPath));
+
+  const fromStatic = expoRuntimeVersions(config).some(isFingerprint) ? "fingerprint" : "other";
+
+  if (dynamicPath === undefined) return fromStatic;
+
+  const dynamic = read(dynamicPath);
+
+  if (/\bruntimeVersion\b/.test(dynamic)) {
+    return /\bruntimeVersion\s*:\s*\{\s*policy\s*:\s*["']fingerprint["']/.test(dynamic)
+      ? "fingerprint"
+      : "unknown";
+  }
+
+  return staticPath === undefined ? "unknown" : fromStatic;
+};
+
 // Expo CLI and Electron run on Node, and a package on npm is tested on the Node its users run.
 const needsNode = (manifest: Manifest) =>
   isExpoApp(manifest) || has(manifest, "electron") || isPublished(manifest);
@@ -484,9 +531,16 @@ const migrateRoot = async (root: string) => {
 
     // @expo/fingerprint ignores `**/node_modules/**/node_modules/**`, every path in pnpm's
     // node_modules/.pnpm, so it hashed no native module until Bun's flat layout.
-    if (fromPnpm && isExpoApp(manifest)) {
+    const policy = fromPnpm && isExpoApp(manifest) ? runtimeVersionPolicy(dir) : "other";
+
+    if (policy === "fingerprint") {
       leftover(
         "Expo apps whose fingerprint runtime version changes (the fingerprint now hashes their native modules: ship new store builds; installed apps get no OTA update until they install one)",
+        rel(path),
+      );
+    } else if (policy === "unknown") {
+      leftover(
+        'Expo apps to check the runtime-version policy of (with policy "fingerprint" the runtime version changes, because the fingerprint now hashes their native modules)',
         rel(path),
       );
     }
@@ -564,8 +618,8 @@ const migrateRoot = async (root: string) => {
       }
     }
 
-    // Node's engine and types stay only where Node users get the code: a published package. An
-    // Expo app keeps Node's types too, because it runs on Node.
+    // Node's engine stays only where Node users get the code: a published package. Expo and
+    // Electron apps keep Node's types too, because they run on Node.
     if (!isPublished(manifest) && manifest.engines?.["node"] !== undefined) {
       delete manifest.engines["node"];
 
@@ -573,7 +627,7 @@ const migrateRoot = async (root: string) => {
       edited.add(manifest);
     }
 
-    const onBun = !isPublished(manifest) && !isExpoApp(manifest);
+    const onBun = !needsNode(manifest);
 
     if (onBun && manifest.devDependencies?.["@types/node"] !== undefined) {
       delete manifest.devDependencies["@types/node"];
@@ -780,7 +834,25 @@ for (const file of files.filter(
   read(join(repo, file))
     .split("\n")
     .forEach((line, i) => {
-      if (/projects-sdk/.test(line) && /url/.test(line)) {
+      if (!/projects-sdk/.test(line) || !/url/.test(line)) return;
+
+      // `github:owner/projects-sdk/<ref>` or `…/projects-sdk(.git)?ref=<ref>`.
+      const ref =
+        /projects-sdk(?:\.git)?(?:\/|\?(?:[^"'\s]*&)?ref=)(?:refs\/tags\/)?([^"'\s&?]+)/.exec(
+          line,
+        )?.[1];
+
+      const version = /^v?(\d+)\.(\d+)\.(\d+)$/
+        .exec(ref ?? "")
+        ?.slice(1)
+        .map(Number);
+
+      if (version === undefined) {
+        leftover(
+          "projects-sdk pins to check (no version to compare; the SDK knows bun.lock from v0.7.0)",
+          `${file}:${i + 1}: ${line.trim()}`,
+        );
+      } else if (version[0] === 0 && (version[1] ?? 0) < 7) {
         leftover(
           "projects-sdk pins to move to a Bun-capable SDK (v0.7.0 or later; older SDKs need pnpm-lock.yaml)",
           `${file}:${i + 1}: ${line.trim()}`,
@@ -917,6 +989,87 @@ const lockedEffect = (path: string) => {
   return /^\s*"effect": \["(effect@[^"]+)"/m.exec(read(lockfile))?.[1] ?? "no effect in bun.lock";
 };
 
+const hasPatches = files.some((file) => /(^|\/)patches\/[^/]+\.patch$/.test(file));
+
+/** The `{ … }` around `index` in a Nix file, as offsets of its braces. */
+const enclosingBraces = (text: string, index: number) => {
+  let depth = 0;
+  let open = -1;
+
+  for (let i = index; i >= 0 && open === -1; i--) {
+    if (text[i] === "}") depth++;
+    else if (text[i] === "{" && depth-- === 0) open = i;
+  }
+
+  if (open === -1) return undefined;
+  depth = 0;
+
+  for (let i = open; i < text.length; i++) {
+    if (text[i] === "{") depth++;
+    else if (text[i] === "}" && --depth === 0) return { open, close: i };
+  }
+
+  return undefined;
+};
+
+/**
+ * Each devenv task in a Nix file that installs dependencies: the install's line, the task's lines,
+ * and what it lacks to install over a checkout that pnpm installed.
+ */
+const installTasks = (text: string) =>
+  [...text.matchAll(/\b(pnpm|bun)\s+install\b/g)].flatMap((m) => {
+    // A comment, such as the guard's "a pnpm install's node_modules", is no install.
+    if (text.slice(text.lastIndexOf("\n", m.index) + 1, m.index).includes("#")) return [];
+
+    const braces = enclosingBraces(text, m.index);
+    const task = braces === undefined ? "" : text.slice(braces.open, braces.close + 1);
+    const watched = /\bexecIfModified\s*=\s*\[([^\]]*)\]/.exec(task)?.[1];
+
+    if (braces === undefined || watched === undefined) return [];
+
+    const entries = [...watched.matchAll(/"([^"]*)"/g)].map((e) => e[1] ?? "");
+    const lacks: string[] = [];
+
+    if (m[1] === "pnpm") lacks.push("`bun install --frozen-lockfile` in place of pnpm install");
+
+    if (!/node_modules\/\.pnpm/.test(task) || !/\brm -rf node_modules\b/.test(task)) {
+      lacks.push(
+        "`if [ -d node_modules/.pnpm ]; then rm -rf node_modules; fi` before the install (an existing checkout keeps pnpm's node_modules)",
+      );
+    }
+
+    const watch = (entry: string, present: boolean) => {
+      if (!present) lacks.push(`${entry} in execIfModified`);
+    };
+
+    watch('"bun.lock"', entries.includes("bun.lock"));
+    watch('"bunfig.toml"', entries.includes("bunfig.toml"));
+
+    if (hasPatches)
+      watch(
+        "the patch files",
+        entries.some((e) => e.includes("patch")),
+      );
+
+    for (const entry of entries.filter((e) => /pnpm-(lock|workspace)\.yaml$/.test(e))) {
+      lacks.push(`no "${entry}" in execIfModified`);
+    }
+
+    if (entries.some((e) => e.endsWith(".modules.yaml"))) {
+      lacks.push(
+        "a bin Bun links, such as node_modules/.bin/<bin>, in execIfModified in place of pnpm's node_modules/.modules.yaml",
+      );
+    }
+
+    return [
+      {
+        line: lineOf(text, m.index),
+        lines: [lineOf(text, braces.open), lineOf(text, braces.close)] as const,
+        lacks,
+      },
+    ];
+  });
+
 // Where the Alchemy CLI runs on Bun: Calder's `runner: "bun"`, or `bun alchemy` in a script or a doc.
 const alchemyOnBun: string[] = [];
 
@@ -924,7 +1077,7 @@ for (const file of gitFiles()) {
   const path = join(repo, file);
   const own = !notOwn.test(file);
 
-  if (own && /(^|\/)package-lock\.json$/.test(file)) {
+  if (own && /(^|\/)package-lock\.json$/.test(file) && existsSync(path)) {
     leftover("npm lockfiles (Bun installs from bun.lock; delete them)", file);
   }
 
@@ -936,12 +1089,14 @@ for (const file of gitFiles()) {
 
   if (bytes.length > 1_000_000 || bytes.includes(0)) continue;
   const text = bytes.toString("utf8");
-  const installTask = file.endsWith(".nix") && text.includes("execIfModified");
+  const tasks = file.endsWith(".nix") ? installTasks(text) : [];
   // A file that calls the SDK's toolchain overrides its Node on purpose, as typeflake's npm does.
   const handMadeShell = file.endsWith(".nix") && !new RegExp(sdkCallMarker.source).test(text);
 
   text.split("\n").forEach((line, i) => {
     const at = `${file}:${i + 1}`;
+    // A task's own pnpm lines go to the task's entry, or need no work, as the guard's comment.
+    const inTask = tasks.some((t) => i + 1 >= t.lines[0] && i + 1 <= t.lines[1]);
 
     if (
       /\bbunx?\s+(run\s+)?(--bun\s+)?alchemy\b/.test(line) ||
@@ -966,7 +1121,7 @@ for (const file of gitFiles()) {
         'fetchPnpmDeps and pnpmConfigHook call sites (use fetchBunDeps with os = "*"; cpu = "*" for one hash on every system, and bunConfigHook: projects-sdk docs/toolchain.md, "A Bun project\'s release")',
         `${at}: ${line.trim()}`,
       );
-    } else if (file.endsWith(".nix") && /pnpm-(lock|workspace)\.yaml/.test(line)) {
+    } else if (file.endsWith(".nix") && !inTask && /pnpm-(lock|workspace)\.yaml/.test(line)) {
       leftover("Nix files that name pnpm files", `${at}: ${line.trim()}`);
     } else if (
       file.endsWith(".nix") &&
@@ -995,12 +1150,14 @@ for (const file of gitFiles()) {
         `Node or pnpm from nixpkgs (take the SDK's toolchain instead, as \`builtins.attrValues (projects-sdk.lib.toolchain { inherit pkgs; root = ./.;${repoNeedsNode ? " realNode = true;" : ""} })\`)`,
         `${at}: ${line.trim()}`,
       );
-    } else if (installTask && /\b(pnpm|bun)\s+install\b/.test(line)) {
-      leftover(
-        `devenv tasks that install dependencies (an existing checkout keeps pnpm's node_modules: run \`[ -d node_modules/.pnpm ] && rm -rf node_modules\` before the install, and add bunfig.toml and the patch files${text.includes(".modules.yaml") ? ", and a bin Bun links for pnpm's node_modules/.modules.yaml," : ""} to execIfModified, as hopwatch#18 does)`,
-        `${at}: ${line.trim()}`,
-      );
-    } else if (/\bpnpm/i.test(line)) {
+    } else if (tasks.some((t) => t.line === i + 1)) {
+      for (const task of tasks.filter((t) => t.line === i + 1 && t.lacks.length > 0)) {
+        leftover(
+          "devenv tasks that install dependencies, with what they lack (as hopwatch#18 has it)",
+          `${at}: ${line.trim()} (lacks ${task.lacks.join("; ")})`,
+        );
+      }
+    } else if (/\bpnpm/i.test(line) && !inTask) {
       mentions.set(file, [...(mentions.get(file) ?? []), i + 1]);
     }
   });
