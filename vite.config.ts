@@ -1,4 +1,5 @@
-import { Preset } from "@schnau/oxlint";
+// From source: the package exports the JavaScript it publishes, which `prepack` builds.
+import { Preset } from "./packages/oxlint/src/index.ts";
 import { defineConfig } from "vite-plus";
 import { defaultExclude } from "vite-plus/test/config";
 

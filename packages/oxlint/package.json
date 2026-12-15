@@ -10,24 +10,18 @@
   ],
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
-    "./*": "./src/*.ts"
-  },
-  "publishConfig": {
-    "exports": {
-      ".": {
-        "types": "./dist/index.d.ts",
-        "default": "./dist/index.js"
-      },
-      "./*": {
-        "types": "./dist/*.d.ts",
-        "default": "./dist/*.js"
-      }
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./*": {
+      "types": "./dist/*.d.ts",
+      "default": "./dist/*.js"
     }
   },
   "scripts": {
     "build": "tsrs -p tsconfig.build.json && tsrs -p tsconfig.anti-slop.json",
-    "prepack": "pnpm run build"
+    "prepack": "bun run build"
   },
   "dependencies": {
     "@oxlint/plugins": "1.94.0"

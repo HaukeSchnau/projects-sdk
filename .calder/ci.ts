@@ -1,5 +1,5 @@
 import { Calder, Flake, Nix, On } from "@calder-ci/core";
-import { Npm, Pnpm, Project, Vp } from "@calder-ci/std";
+import { Bun, Npm, Project, Vp } from "@calder-ci/std";
 import { flake } from "./flake.ts";
 
 const shell = flake.devShells.default;
@@ -17,7 +17,7 @@ const vms = [...vmTests].map((name) =>
   Nix.build(Flake.attr(`checks.x86_64-linux.${name}`), { name }),
 );
 
-const install = Pnpm.install({ shell });
+const install = Bun.install({ shell });
 const gate = [...vms, ...Vp.tasks({ shell, setup: install })];
 const standard = Project.standard({ flake: { ...flake, checks }, checks: gate });
 
@@ -34,7 +34,7 @@ const tsconfig = Npm.publish({
   after: gate,
 });
 
-// `pnpm pack` runs the package's `prepack`, which builds the JavaScript that npm installs run.
+// `bun pm pack` runs the package's `prepack`, which builds the JavaScript that npm installs run.
 const oxlint = Npm.publish({
   shell: flake.devShells.release,
   setup: install,

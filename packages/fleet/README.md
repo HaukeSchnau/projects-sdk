@@ -81,5 +81,5 @@ Add `Fleet.providers()` to the stack's providers. Both resources take the grant'
 `FLEET_TOKEN`, or from the file `FLEET_TOKEN_FILE` names. The host derives it as
 HMAC-SHA256 of the grant's name, so it opens that grant's services and placement only.
 
-The package isn't on the public npm registry. Build it with `pnpm build` and publish it with
-`pnpm publish` to the registry a repository's `.npmrc` names for the `@schnau` scope.
+The package isn't on the public npm registry. Build it with `bun run build` and publish it with
+`bun publish` to the registry a repository's `.npmrc` names for the `@schnau` scope.

@@ -1,5 +1,5 @@
 {
   "extends": "@schnau/tsconfig",
-  "compilerOptions": { "types": ["node", "bun"] },
+  "compilerOptions": { "types": ["bun"] },
   "include": ["vite.config.ts", "scripts"]
 }

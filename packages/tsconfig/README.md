@@ -85,9 +85,8 @@ write packages in your user `.npmrc` (`//<registry>:_authToken=<token>`):
 
 ```sh
 cd packages/tsconfig
-pnpm publish --no-git-checks --config.@schnau:registry=https://<registry>/
+npm publish --@schnau:registry=https://<registry>/
 ```
 
-jj leaves Git's HEAD detached, which pnpm's branch check rejects outside CI, hence `--no-git-checks`.
-The registry goes in as the scope's setting because an `@schnau:registry` in your `.npmrc` would win over
-`--registry`.
+The package has no dependencies, so npm publishes it without an install. The registry goes in as
+the scope's setting because an `@schnau:registry` in your `.npmrc` would win over `--registry`.
