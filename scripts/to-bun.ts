@@ -293,7 +293,19 @@ const runtimeVersionPolicy = (dir: string): "fingerprint" | "other" | "unknown" 
 
   if (dynamicPath === undefined) return fromStatic;
 
-  const dynamic = read(dynamicPath);
+  const dynamic = read(dynamicPath).replace(/\/\*[^]*?\*\/|(^|\s)\/\/.*/g, "$1");
+
+  // A call that takes the config, such as `withRuntime({ ...config })`, and a spread of anything
+  // but `config` or one of its fields can set runtimeVersion out of sight.
+  const callsWithConfig = [
+    ...dynamic.matchAll(/([\w$]+)\s*\(\s*[({]|([\w$]+)\s*\(\s*config\b/g),
+  ].some(
+    (m) => !/^(default|function|return|await|if|for|while|switch|catch)$/.test(m[1] ?? m[2] ?? ""),
+  );
+
+  if (callsWithConfig || /\.\.\.(?!\s*config(\??\.[\w$]+)*\s*[,}\s])/.test(dynamic)) {
+    return "unknown";
+  }
 
   if (/\bruntimeVersion\b/.test(dynamic)) {
     return /\bruntimeVersion\s*:\s*\{\s*policy\s*:\s*["']fingerprint["']/.test(dynamic)
@@ -1130,10 +1142,16 @@ for (const file of gitFiles("--cached", "--others", "--exclude-standard")) {
 
     // A task's install, pnpm files and guard go to the task's entry, and its comments need no
     // work; another pnpm command in it, such as `pnpm run generate`, is still a mention.
-    const inTask =
-      tasks.some((t) => i + 1 >= t.lines[0] && i + 1 <= t.lines[1]) &&
-      (/^\s*#/.test(line) ||
-        /\bpnpm\s+install\b|pnpm-(lock|workspace)\.yaml|node_modules\/\.pnpm/.test(line));
+    const taskPnpm = /\bpnpm\s+install\b|pnpm-(lock|workspace)\.yaml|node_modules\/\.pnpm/g;
+    const inTaskLines = tasks.some((t) => i + 1 >= t.lines[0] && i + 1 <= t.lines[1]);
+    const comment = /^\s*#/.test(line);
+    const inTask = inTaskLines && (comment || new RegExp(taskPnpm.source).test(line));
+
+    const mentionsPnpm = inTaskLines
+      ? !comment && /\bpnpm/i.test(line.replace(taskPnpm, ""))
+      : /\bpnpm/i.test(line);
+
+    const mention = () => mentions.set(file, [...(mentions.get(file) ?? []), i + 1]);
 
     if (
       /\bbun\s+(run\s+)?alchemy\b|\bbunx?\s+(-\S+\s+)*--bun\s+(-\S+\s+|run\s+)*alchemy\b/.test(
@@ -1198,8 +1216,10 @@ for (const file of gitFiles("--cached", "--others", "--exclude-standard")) {
           `${at}: ${line.trim()} (lacks ${task.lacks.join("; ")})`,
         );
       }
-    } else if (/\bpnpm/i.test(line) && !inTask) {
-      mentions.set(file, [...(mentions.get(file) ?? []), i + 1]);
+
+      if (mentionsPnpm) mention();
+    } else if (mentionsPnpm) {
+      mention();
     }
   });
 }
