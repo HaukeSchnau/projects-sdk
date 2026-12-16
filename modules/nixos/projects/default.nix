@@ -354,31 +354,31 @@ let
   developmentProjects = lib.filterAttrs (_: project: project.development != null) enabledProjects;
   releaseProjects = lib.filterAttrs (_: project: project.release != null) enabledProjects;
 
-  # Contracts come from each Project's pinned source: the devenv bundle when
-  # the repository has devenv.nix, otherwise its flake's lib.project.
-  projectInput = name: cfg.${name}.source;
   bundles =
     lib.mapAttrs
       (
-        name: _:
+        _: project:
         import ./devenv.nix {
           inherit pkgs managerSource;
           inherit projectRuntime;
           readDevenvYaml = import ./devenv-yaml.nix { inherit lib; };
           inherit (serviceCfg) devenv;
-          project = projectInput name;
+          project = project.source;
           hostname = config.networking.hostName;
-          username = cfg.${name}.repository.checkout.owner;
+          username = project.repository.checkout.owner;
         }
       )
       (
-        lib.filterAttrs (name: _: builtins.pathExists (projectInput name + "/devenv.nix")) enabledProjects
+        lib.filterAttrs (
+          _: project:
+          (project.development != null || !(project.source ? lib.project))
+          && builtins.pathExists (project.source + "/devenv.nix")
+        ) enabledProjects
       );
   descriptors = lib.mapAttrs (
-    name: _:
+    name: project:
     projectDescriptor.normalize {
-      descriptor =
-        if bundles ? ${name} then bundles.${name}.descriptor else (projectInput name).lib.project;
+      descriptor = if bundles ? ${name} then bundles.${name}.descriptor else project.source.lib.project;
       expectedProject = name;
     }
   ) enabledProjects;
