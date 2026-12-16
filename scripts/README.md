@@ -19,15 +19,18 @@ v0.7.0 throws on a `package.json` without an exact pnpm version until the pins i
 
 The script has no dependencies, so any checkout of projects-sdk runs it without an install. It
 handles the repository root and every other directory with its own lockfile, such as a `deploy/`
-stack, and skips lockfiles under `.repos/`, `fixtures/` and `examples/`. It prints those roots
-first. A second run changes nothing, and a run that stopped at a failed `bun install` prints the
-report so far and can run again.
+stack. It skips lockfiles under `.repos/`, `fixtures/` and `examples/`, and a directory that HEAD
+already installs with Bun, such as a test fixture with its own `bun.lock`. It prints the roots it
+migrates first. A second run changes nothing, and a run that stopped at a failed `bun install`
+prints the report so far and can run again.
 
 The result needs two things the repository's pins name:
 
-- **projects-sdk v0.7.0 or later** (projects-sdk#14) in `flake.nix` and `devenv.yaml`. Older SDKs
-  look for `pnpm-lock.yaml` and fail on a Bun project. The report lists the pins older than
-  v0.7.0 to move, and the pins with no version, such as a branch or a commit, to check.
+- **projects-sdk v0.8.0 or later** in `flake.nix` and `devenv.yaml`. Older SDKs look for
+  `pnpm-lock.yaml` and fail on a Bun project, and from v0.8.0 `fetchBunDeps` gives every system one
+  hash. The script moves version pins older than v0.8.0 to it, with `nix flake update` for
+  `flake.lock` and `nix flake prefetch` for `devenv.lock`. It reports the pins with no version, such
+  as a branch or a commit, to check.
 - **A Calder with calder#249.** `Bun.install` takes `platform` there, and the Expo store builds
   take `packageManager: "bun"`. `Npm.publish` packs with Bun when it finds `bun.lock`.
 
@@ -40,20 +43,37 @@ In each lockfile directory it:
    catalog range into the dependency or override that names it and drops the `workspaces` block,
    because the conventions use `catalog:` only in monorepos.
 2. Writes `bunfig.toml` with a one-day `minimumReleaseAge`, excluding `@schnau/tsconfig`,
-   `@schnau/oxlint` and the `minimumReleaseAgeExclude` entries that Bun accepts.
+   `@schnau/oxlint` and the `minimumReleaseAgeExclude` entries that Bun accepts, each with the
+   comment it had in `pnpm-workspace.yaml`. It lays the file out as `vp fmt` does, and after the
+   install drops the exclusions that `bun.lock` doesn't name.
 3. Sets `trustedDependencies` to the package names that `allowBuilds` sets to `true`, or to `[]`.
    A rule for one version or file goes to the report instead of trusting the whole package.
 4. Mirrors the package's `#/*` import into tsconfig `paths` when its code imports or exports a
-   `#/` specifier. Each package except Expo and Electron apps, which run on Node, and packages
-   published to npm (a `name` and no `private: true`) gets `"bun"` in `types`, in place of `"node"`, and `@types/bun` in place of
-   `@types/node`. It leaves an explicit `types: []` alone and reports it. Every unpublished package
-   drops `engines.node`. Published packages keep Node's engine and types, because they ship to
-   Node users.
-5. Deletes each package's `node_modules` when the root has pnpm's `node_modules/.pnpm`, which
-   `bun install` would keep and vitest would resolve stale packages from. Then it runs `bun install`,
-   so `bun.lock` matches the overrides, and deletes `pnpm-lock.yaml` and `pnpm-workspace.yaml`.
-   Without the install, a frozen one fails. `bun pm untrusted` then names the install scripts Bun
-   blocked because `trustedDependencies` lacks their package, for the report.
+   `#/` specifier. Each package that runs on Bun gets `"bun"` in `types`, in place of `"node"`, and
+   `@types/bun`. Expo and Electron apps and packages published to npm (a `name` and no
+   `private: true`) run on Node, and so does a package whose code imports `@effect/platform-node`,
+   until someone moves it to `@effect/platform-bun`; they keep Node's types. A package drops
+   `@types/node` only once none of its tsconfigs names `node`, such as a `tools/` one with no
+   `package.json` of its own. It leaves an explicit `types: []` alone and reports it. Every
+   unpublished package drops `engines.node`.
+5. Rewrites the `package.json` scripts: `pnpm run <script>`, `pnpm <script>`,
+   `pnpm --filter <package> [run] <script>`, `pnpm exec <bin>` and `pnpm install` take Bun's form,
+   and in a package that runs on Bun, `node <file>` and `tsx <file>` become `bun <file>`. A command
+   with no sure Bun form, such as `pnpm --filter <package>... build` or
+   `node --watch-path=src main.ts`, stays and goes to the report. `tsx` leaves the dependencies once
+   no script or import uses it.
+6. Gives an override that names the catalog (`"vite@*": "catalog:"`) the catalog's range when no
+   dependency names that entry, because knip counts no override as a use of it. Then it drops the
+   catalog entries that no dependency names, such as `@types/node` once every package is on Bun.
+7. Copies the root's `LICENSE` into each published package without one: `pnpm pack` added it, and
+   `bun pm pack` doesn't.
+8. Deletes each package's `node_modules` when the root has pnpm's `node_modules/.pnpm`, which
+   `bun install` would keep and vitest would resolve stale packages from. Then it runs
+   `bun install --ignore-scripts`, so `bun.lock` matches the overrides, and deletes
+   `pnpm-lock.yaml` and `pnpm-workspace.yaml`. Without the install, a frozen one fails. The install
+   runs no scripts, because the root's `prepare` can start tools, such as a dev shell, from inside
+   the migration. `bun pm untrusted` then names the install scripts Bun blocked because
+   `trustedDependencies` lacks their package, for the report.
 
 Then it:
 
@@ -65,18 +85,30 @@ Then it:
   came from the SDK. It reports calls in other shapes.
 - Switches `.calder/ci.ts` from `Pnpm.install` to `Bun.install`, once it has bound `Bun` in the
   `@calder-ci/std` import, and gives `Expo.testflight` and `Expo.playInternal` `packageManager:
-  "bun"`.
+  "bun"`. A string that is only `pnpm-lock.yaml` or `pnpm-workspace.yaml`, such as an input in
+  `Files.of(...)`, becomes `bun.lock` or `bunfig.toml`.
 - Formats every JSON, TOML and TypeScript file it changed with `vp fmt`. Without `vp` it writes
   each `package.json` in JSON.stringify's layout and reports the other files as unformatted. It
   leaves fixtures, and any `package.json` outside the packages it migrated, as they are and reports
   them.
 
-It ends with a report of what it couldn't map: pnpm settings with no Bun equivalent, comments lost
-with `pnpm-workspace.yaml`, the pins to move, Nix files and scripts that use pnpm or node, and
-every other mention of pnpm. Some entries come with the usual fix:
+It ends with a report of what it couldn't map: pnpm settings with no Bun equivalent, each
+`pnpm-workspace.yaml` comment that `package.json` can't carry with the setting it explained, the
+pins to check, Nix files and scripts that use pnpm or node, and every other mention of pnpm. In
+code and JSON only pnpm as a command or a file counts, so a CV that lists pnpm among its skills
+isn't a leftover. Some entries come with the usual fix:
 
 - A `fetchPnpmDeps` call site: `fetchBunDeps` with `os = "*"; cpu = "*"`, so one hash serves every
   system, and `bunConfigHook`, as in [docs/toolchain.md](../docs/toolchain.md#a-bun-projects-release).
+  The report adds one `nix build` command that prints that hash, from the Bun and the SDK that the
+  repository's `flake.lock` or `devenv.lock` pins.
+- A native addon (a `.node` file) that links libstdc++, such as sharp's: nixpkgs' Bun doesn't load
+  libstdc++ as Node does. A Nix package adds its path to the addon's RPATH with `patchelf`, and a
+  dev shell sets `LD_LIBRARY_PATH`, as anna#14 does.
+- A `.calder/ci.ts` shell line that runs pnpm. `pnpm store path` has no Bun counterpart. An install
+  of a commit from before the move, such as quick-checks' base on main, uses the pnpm that the
+  commit's `packageManager` names, as Studienbuch#454 does.
+- A devenv process that runs pnpm or node: `bun run`, `bun run --filter` or `bun <file>`.
 - A `makeWrapper` that runs node: `bun --config=/dev/null --no-env-file <entry>`, because Bun
   otherwise loads the `bunfig.toml` and `.env` of the directory the command runs in.
 - An `@effect/platform-node` import: `@effect/platform-bun` at the `effect` version that `bun.lock`
@@ -100,9 +132,19 @@ every other mention of pnpm. Some entries come with the usual fix:
   `runtimeVersion` another way, doesn't spread the `config` Expo passes it, passes it through a
   call such as `withRuntime({ ...config })`, spreads anything else, or has no static config under
   it, and an `app.json` that isn't JSON, such as one with comments, are reported to check.
-- An Alchemy stack that runs on Bun (`runner: "bun"`, or `bun alchemy` or `bun --bun` in a script
-  or doc of the same install root) without `@effect/platform-bun`: Alchemy beta.88 exits 1 under
-  Bun without it. `bunx alchemy` doesn't count: with Node on PATH, the bin's Node shebang runs it.
+- An Alchemy stack, a package with an `alchemy.run.ts`, that still runs on Node: it needs Calder's
+  `runner: "bun"`, `bun alchemy` in its scripts and docs, and `@effect/platform-bun`. A stack that
+  runs on Bun (`runner: "bun"`, or `bun alchemy` or `bun --bun` in a script or doc of the same
+  install root) without `@effect/platform-bun` is listed too: Alchemy beta.88 exits 1 under Bun
+  without it. `bunx alchemy` doesn't count: with Node on PATH, the bin's Node shebang runs it. A
+  library that only depends on Alchemy runs no stack and isn't listed.
+- A `process.execPath` use: under Bun it is Bun, so a tool it is handed to runs on Bun. yt-dlp
+  doesn't support that, so ralfs-jukebox#10 hands it the toolchain's real Node.
+- A server: `Bun.serve` ends a connection that is idle for 10 s, a running request included. A
+  raw `Bun.serve`, or `@effect/platform-bun` before 4.1, sets `idleTimeout` (at most 255, as
+  Studienbuch#455). `@effect/platform-bun` 4.1 and later sets 0.
+- A published package's `publishConfig` fields other than `access`, `registry`, `tag` and
+  `provenance`: `bun pm pack` ignores them, so they move into the manifest itself.
 
 It also lists `#!/usr/bin/env node` shebangs and `node` in package.json scripts, but not prose.
 Work through the report by hand, then run `bun run check`.
