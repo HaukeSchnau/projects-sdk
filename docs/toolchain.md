@@ -76,13 +76,27 @@ bunConfigHook = pkgs.callPackage "${sdk}/lib/bun-config-hook.nix" { };
   `bun.lock` changes the hash.
 - `os` and `cpu` name the platform whose optional dependencies the cache holds, such as the
   `@tsrs/linux-x64` build of tsrs. They default to the platform the release is built for, so each
-  system has its own hash. With `os = "*"` and `cpu = "*"`, the cache holds every platform's builds
-  and every system shares one hash.
+  system has its own hash. With `os = "*"` and `cpu = "*"`, the cache holds every platform's builds,
+  for glibc and musl alike, and Linux and Darwin share one hash. This holds since v0.8.0. Before,
+  a fetch on Linux left out musl builds and a fetch on Darwin kept them.
+- `libc` names the libc of those builds. It defaults to `"glibc"`, Nix's libc, when `os` is
+  `"linux"`, and to `"*"` otherwise. A release for a musl system passes `libc = "musl"`. Bun reads
+  the flag since 1.4.4.
+
+The shared hash covers registry packages, and holds only while these stay the same:
+
+- **Bun's version.** Bun names its cache directories by version, so a nixpkgs update that moves Bun
+  changes the hash. The fetch and the hook both take `bun` from `pkgs`, so they always agree.
+- **The downloads.** Bun exits successfully when an optional package fails to download, and the
+  cache then lacks it. A hash mismatch after a registry hiccup goes away on a retry.
+- **Git dependencies.** For a `git` dependency Bun caches a bare clone of the whole repository, so a
+  new branch upstream changes the hash even though the locked commit doesn't move.
 
 The fetch runs `bun install --frozen-lockfile --ignore-scripts`, so no package's install script
 runs. Bun indexes its cache with symlinks that hold the cache's absolute path. The fetch deletes
 them, because they would make the hash depend on the path, and an install finds the packages without
-them.
+them. It also deletes the empty `.tmp` directory that Bun leaves in the cache when its temporary
+directory is on another mount, so the builder's mounts don't change the hash either.
 
 ### bunConfigHook
 
