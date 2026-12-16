@@ -1,6 +1,9 @@
 {
   "name": "projects-sdk",
   "private": true,
+  "workspaces": [
+    "packages/*"
+  ],
   "type": "module",
   "scripts": {
     "prepare": "effect-tsgo patch --oxlint --tsrs --no-typescript",
@@ -9,15 +12,12 @@
   },
   "devDependencies": {
     "@effect/tsgo": "^0.74.1",
-    "@schnau/oxlint": "workspace:*",
     "@schnau/tsconfig": "workspace:*",
     "@types/bun": "^1.4.5",
-    "@types/node": "^24.0.0",
     "tsrs": "7.1.0-beta.tsrs4",
     "vite-plus": "^1.8.0"
   },
-  "engines": {
-    "node": ">=26"
-  },
-  "packageManager": "pnpm@12.29.0"
+  "trustedDependencies": [
+    "esbuild"
+  ]
 }

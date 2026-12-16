@@ -1,10 +1,10 @@
 fmt:
     nix fmt
-    nix develop -c pnpm exec vp fmt
+    nix develop -c bun x vp fmt
 
 check:
     nix flake check --all-systems
-    nix develop -c pnpm check
+    nix develop -c bun run check
 
 # Secrets in the working tree.
 scan:

@@ -1,13 +1,14 @@
 # lib.toolchain picks its tools by the project's lockfile, and a Bun project installs node_modules
-# offline from fetchBunDeps. `bun-project` depends on semver, whose bin starts with
-# `#!/usr/bin/env node`, and patches that bin as Studienbuch patches its dependencies. Its optional
-# dependency is a musl-only build, which the fetch with `os = "*"` and `cpu = "*"` must hold, so that
-# Linux and Darwin agree on the hash.
+# offline from fetchBunDeps. `pnpm-project` has a pnpm 12 lockfile that records only pnpm itself.
+# `bun-project` depends on semver, whose bin starts with `#!/usr/bin/env node`, and patches that bin
+# as Studienbuch patches its dependencies. Its optional dependency is a musl-only build, which the
+# fetch with `os = "*"` and `cpu = "*"` must hold, so that Linux and Darwin agree on the hash.
 { pkgs, ... }:
 let
   toolchain = args: import ../toolchain.nix ({ inherit pkgs; } // args);
   names = args: toString (builtins.attrNames (toolchain args));
   root = ./bun-project;
+  pnpmProjectTools = toolchain { root = ./pnpm-project; };
   bunProjectTools = toolchain {
     inherit root;
     realNode = false;
@@ -19,7 +20,7 @@ in
   toolchain = pkgs.stdenvNoCC.mkDerivation {
     name = "toolchain";
     src = root;
-    pnpmProject = names { root = ../..; };
+    pnpmProject = names { root = ./pnpm-project; };
     bunProject = names { inherit root; };
     bunProjectWithBunAsNode = names {
       inherit root;
@@ -33,9 +34,13 @@ in
       cpu = "*";
       hash = "sha256-O2lct4H6RzmWCRKs9xRr+Xb4RWnhbQcGuvM4DFQum+s=";
     };
-    nativeBuildInputs = builtins.attrValues bunProjectTools ++ [ bunConfigHook ];
+    nativeBuildInputs = builtins.attrValues bunProjectTools ++ [
+      bunConfigHook
+      pnpmProjectTools.pnpm
+    ];
     buildPhase = ''
       [ "$pnpmProject" = "nodejs pnpm" ]
+      [ "$(pnpm --version)" = 12.29.0 ]
       [ "$bunProject" = "bun nodejs" ]
       [ "$bunProjectWithBunAsNode" = "bun node" ]
       [ "$(node -e 'console.log(typeof Bun)')" = object ]

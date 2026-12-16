@@ -80,8 +80,8 @@ that raises a package's `version` stages it on npm, and a maintainer approves it
 
 ```sh
 nix flake check --all-systems     # every module, the controller's tests, the service controller VM test
-nix develop -c pnpm install
-nix develop -c pnpm check         # oxfmt, oxlint over the preset's fixtures, the type check
+nix develop -c bun install
+nix develop -c bun run check      # oxfmt, oxlint over the preset's fixtures, the type check
 ```
 
 The service controller's VM test needs `kvm`, so it builds on x86_64-linux.

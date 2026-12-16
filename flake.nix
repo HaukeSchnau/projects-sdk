@@ -88,6 +88,7 @@
           toolchain = self.lib.toolchain {
             inherit pkgs;
             root = ./.;
+            realNode = true;
           };
         in
         {
@@ -102,11 +103,12 @@
               # The TypeScript packages
               ++ builtins.attrValues toolchain;
           };
-          # Calder's npm release: `npm stage` needs the full Node's npm, which nodejs-slim leaves out.
+          # Calder's npm release: Bun packs, and `npm stage` needs the full Node's npm, which
+          # nodejs-slim leaves out.
           release = pkgs.mkShell {
             packages = [
               pkgs.nodejs_26
-              toolchain.pnpm
+              toolchain.bun
             ];
           };
         }
