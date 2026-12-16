@@ -1,6 +1,8 @@
 # lib.toolchain picks its tools by the project's lockfile, and a Bun project installs node_modules
 # offline from fetchBunDeps. `bun-project` depends on semver, whose bin starts with
-# `#!/usr/bin/env node`, and patches that bin as Studienbuch patches its dependencies.
+# `#!/usr/bin/env node`, and patches that bin as Studienbuch patches its dependencies. Its optional
+# dependency is a musl-only build, which the fetch with `os = "*"` and `cpu = "*"` must hold, so that
+# Linux and Darwin agree on the hash.
 { pkgs, ... }:
 let
   toolchain = args: import ../toolchain.nix ({ inherit pkgs; } // args);
@@ -27,7 +29,9 @@ in
       pname = "toolchain-fixture";
       version = "0";
       src = root;
-      hash = "sha256-JF2QaOphVZzzxuZPurRkpqJTIfcR5DMnv0CnAHqkjXA=";
+      os = "*";
+      cpu = "*";
+      hash = "sha256-O2lct4H6RzmWCRKs9xRr+Xb4RWnhbQcGuvM4DFQum+s=";
     };
     nativeBuildInputs = builtins.attrValues bunProjectTools ++ [ bunConfigHook ];
     buildPhase = ''
