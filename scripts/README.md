@@ -19,8 +19,9 @@ v0.7.0 throws on a `package.json` without an exact pnpm version until the pins i
 
 The script has no dependencies, so any checkout of projects-sdk runs it without an install. It
 handles the repository root and every other directory with its own lockfile, such as a `deploy/`
-stack. It skips lockfiles under `.repos/`, `fixtures/` and `examples/`, and a directory that HEAD
-already installs with Bun, such as a test fixture with its own `bun.lock`. It prints the roots it
+stack. It skips a root with no dependencies, workspace or pnpm lockfile. It also skips lockfiles
+under `.repos/`, `fixtures/` and `examples/`, and a directory that HEAD already installs with Bun,
+such as a test fixture with its own `bun.lock`. It prints the roots it
 migrates first. A second run changes nothing, and a run that stopped at a failed `bun install`
 prints the report so far and can run again.
 
@@ -29,8 +30,9 @@ The result needs two things the repository's pins name:
 - **projects-sdk v0.8.0 or later** in `flake.nix` and `devenv.yaml`. Older SDKs look for
   `pnpm-lock.yaml` and fail on a Bun project, and from v0.8.0 `fetchBunDeps` gives every system one
   hash. The script moves version pins older than v0.8.0 to it, with `nix flake update` for
-  `flake.lock` and `nix flake prefetch` for `devenv.lock`. It reports the pins with no version, such
-  as a branch or a commit, to check.
+  `flake.lock` and `nix flake prefetch` for `devenv.lock`. Each run checks the locked ref against
+  the configured version, so rerunning retries a failed update. Check unversioned pins and
+  ambiguous SDK inputs by hand.
 - **A Calder with calder#249.** `Bun.install` takes `platform` there, and the Expo store builds
   take `packageManager: "bun"`. `Npm.publish` packs with Bun when it finds `bun.lock`.
 
@@ -45,14 +47,16 @@ In each lockfile directory it:
 2. Writes `bunfig.toml` with a one-day `minimumReleaseAge`, excluding `@schnau/tsconfig`,
    `@schnau/oxlint` and the `minimumReleaseAgeExclude` entries that Bun accepts, each with the
    comment it had in `pnpm-workspace.yaml`. It lays the file out as `vp fmt` does, and after the
-   install drops the exclusions that `bun.lock` doesn't name.
+   install drops the exclusions that `bun.lock` doesn't name. It preserves an existing Bun config
+   unless it matches the generated file. Comments that don't reach the config go to the report.
 3. Sets `trustedDependencies` to the package names that `allowBuilds` sets to `true`, or to `[]`.
    A rule for one version or file goes to the report instead of trusting the whole package.
 4. Mirrors the package's `#/*` import into tsconfig `paths` when its code imports or exports a
    `#/` specifier. Each package that runs on Bun gets `"bun"` in `types`, in place of `"node"`, and
    `@types/bun`. Expo and Electron apps and packages published to npm (a `name` and no
    `private: true`) run on Node, and so does a package whose code imports `@effect/platform-node`,
-   until someone moves it to `@effect/platform-bun`; they keep Node's types. A package drops
+   until someone moves it to `@effect/platform-bun`. They keep Node's types, as does a package
+   where a Calder `Alchemy.plan`, `deploy` or `destroy` task still runs on Node. A package drops
    `@types/node` only once none of its tsconfigs names `node`, such as a `tools/` one with no
    `package.json` of its own. It leaves an explicit `types: []` alone and reports it. Every
    unpublished package drops `engines.node`.
@@ -60,8 +64,8 @@ In each lockfile directory it:
    `pnpm --filter <package> [run] <script>`, `pnpm exec <bin>` and `pnpm install` take Bun's form,
    and in a package that runs on Bun, `node <file>` and `tsx <file>` become `bun <file>`. A command
    with no sure Bun form, such as `pnpm --filter <package>... build` or
-   `node --watch-path=src main.ts`, stays and goes to the report. `tsx` leaves the dependencies once
-   no script or import uses it.
+   `node --watch-path=src main.ts`, stays and goes to the report. Scripts that mix quotes or escapes
+   with shell separators stay intact. A loader such as `node --import=tsx` keeps `tsx` installed.
 6. Gives an override that names the catalog (`"vite@*": "catalog:"`) the catalog's range when no
    dependency names that entry, because knip counts no override as a use of it. Then it drops the
    catalog entries that no dependency names, such as `@types/node` once every package is on Bun.
@@ -86,7 +90,7 @@ Then it:
 - Switches `.calder/ci.ts` from `Pnpm.install` to `Bun.install`, once it has bound `Bun` in the
   `@calder-ci/std` import, and gives `Expo.testflight` and `Expo.playInternal` `packageManager:
   "bun"`. A string that is only `pnpm-lock.yaml` or `pnpm-workspace.yaml`, such as an input in
-  `Files.of(...)`, becomes `bun.lock` or `bunfig.toml`.
+  `Files.of(...)`, becomes `bun.lock` or `bunfig.toml` when the migration produced that file.
 - Formats every JSON, TOML and TypeScript file it changed with `vp fmt`. Without `vp` it writes
   each `package.json` in JSON.stringify's layout and reports the other files as unformatted. It
   leaves fixtures, and any `package.json` outside the packages it migrated, as they are and reports
@@ -100,8 +104,9 @@ isn't a leftover. Some entries come with the usual fix:
 
 - A `fetchPnpmDeps` call site: `fetchBunDeps` with `os = "*"; cpu = "*"`, so one hash serves every
   system, and `bunConfigHook`, as in [docs/toolchain.md](../docs/toolchain.md#a-bun-projects-release).
-  The report adds one `nix build` command that prints that hash, from the Bun and the SDK that the
-  repository's `flake.lock` or `devenv.lock` pins.
+  When the script can trace the release's `src` to a migrated install root and find the inputs in
+  `flake.lock`, it prints a `nix build` command for that root. Otherwise, build the release with
+  `hash = ""` and copy the hash after `got:`.
 - A native addon (a `.node` file) that links libstdc++, such as sharp's: nixpkgs' Bun doesn't load
   libstdc++ as Node does. A Nix package adds its path to the addon's RPATH with `patchelf`, and a
   dev shell sets `LD_LIBRARY_PATH`, as anna#14 does.
@@ -132,7 +137,10 @@ isn't a leftover. Some entries come with the usual fix:
   `runtimeVersion` another way, doesn't spread the `config` Expo passes it, passes it through a
   call such as `withRuntime({ ...config })`, spreads anything else, or has no static config under
   it, and an `app.json` that isn't JSON, such as one with comments, are reported to check.
-- An Alchemy stack, a package with an `alchemy.run.ts`, that still runs on Node: it needs Calder's
+- An Alchemy stack that still runs on Node. The script recognizes `alchemy.run.ts`, named
+  `export default Alchemy.Stack(...)` configs, and Calder tasks with a literal stack object or a
+  shared constant. It resolves `config` relative to `dir` and checks each runner separately.
+  Moving a stack to Bun needs Calder's
   `runner: "bun"`, `bun alchemy` in its scripts and docs, and `@effect/platform-bun`. A stack that
   runs on Bun (`runner: "bun"`, or `bun alchemy` or `bun --bun` in a script or doc of the same
   install root) without `@effect/platform-bun` is listed too: Alchemy beta.88 exits 1 under Bun
@@ -147,4 +155,6 @@ isn't a leftover. Some entries come with the usual fix:
   `provenance`: `bun pm pack` ignores them, so they move into the manifest itself.
 
 It also lists `#!/usr/bin/env node` shebangs and `node` in package.json scripts, but not prose.
-Work through the report by hand, then run `bun run check`.
+Work through the report by hand. Review the trusted dependencies and lifecycle scripts in each
+migrated root. Run `bun install --force --frozen-lockfile` there to restore the hooks that
+`--ignore-scripts` skipped. Then run `bun run check`.

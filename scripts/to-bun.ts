@@ -1,5 +1,5 @@
 // Moves one repository from pnpm to Bun: `bun scripts/to-bun.ts <repo-dir>`. See scripts/README.md.
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, posix, relative, resolve } from "node:path";
 
 type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
@@ -219,15 +219,41 @@ const lockRoots = [
 const atHead = (file: string) =>
   Bun.spawnSync(["git", "-C", repo, "cat-file", "-e", `HEAD:${file}`]).exitCode === 0;
 
+const dependencyFields = [
+  "dependencies",
+  "devDependencies",
+  "optionalDependencies",
+  "peerDependencies",
+] as const;
+
 // A root that HEAD already installs with Bun, such as a test fixture, isn't this migration's.
 const roots = lockRoots.filter((root) => {
   const onBun =
     atHead(posix.join(rel(root), "bun.lock")) && !atHead(posix.join(rel(root), "pnpm-lock.yaml"));
 
-  if (onBun)
+  if (onBun) {
     leftover("Install roots that HEAD already installs with Bun (left as they are)", rel(root));
 
-  return !onBun;
+    return false;
+  }
+
+  if (
+    root !== repo ||
+    existsSync(join(root, "pnpm-lock.yaml")) ||
+    existsSync(join(root, "pnpm-workspace.yaml"))
+  )
+    return true;
+
+  const path = join(root, "package.json");
+
+  if (!existsSync(path)) return false;
+
+  const manifest = readManifest(path);
+
+  return (
+    (workspacePatterns(manifest)?.length ?? 0) > 0 ||
+    dependencyFields.some((field) => Object.keys(manifest[field] ?? {}).length > 0)
+  );
 });
 
 const workspaceDirs = (root: string, manifest: Manifest) => {
@@ -376,11 +402,15 @@ const platformNodeImport = /["']@effect\/platform-node(\/[^"']*)?["']/;
  * pnpm's commands in a package.json script, in Bun's, and for a package that runs on Bun, node's
  * and tsx's too. A command with no sure Bun form stays as it is, for the report.
  */
-const bunScript = (command: string, scripts: Record<string, string>, onBun: boolean) =>
-  command
+const bunScript = (command: string, scripts: Record<string, string>, onBun: boolean) => {
+  // Leave ambiguous shell syntax for the report. Separators can be part of a quoted argument.
+  if (/["'`\\]/.test(command) && /&&|\|\||;/.test(command)) return command;
+
+  return command
     .split(/(\s*(?:&&|\|\||;)\s*)/)
     .map((part) => {
       const [, env = "", program, rest = ""] = /^((?:\w+=\S*\s+)*)(\S+)\s*(.*)$/s.exec(part) ?? [];
+
       const [first = "", second = "", ...more] = rest.split(/\s+/);
       const tail = (words: string[]) => words.join(" ");
 
@@ -417,6 +447,7 @@ const bunScript = (command: string, scripts: Record<string, string>, onBun: bool
       return part;
     })
     .join("");
+};
 
 /** The name an override selector such as `vite@*`, `a>b@1` or `is-number@>=7` sets. */
 const overrideTarget = (key: string) =>
@@ -552,13 +583,6 @@ const withoutRootLinks = (lockText: string) => {
   return kept.join("\n");
 };
 
-const dependencyFields = [
-  "dependencies",
-  "devDependencies",
-  "optionalDependencies",
-  "peerDependencies",
-] as const;
-
 /**
  * Replaces `catalog:` ranges, in the dependencies and the overrides, with the catalog's own, and
  * drops the catalog once none is left.
@@ -661,8 +685,56 @@ const edited = new Set<Manifest>();
 // The package.json of every package a root migrated: the only ones the no-vp fallback rewrites.
 const migratedManifests = new Set<string>();
 
-// The packages that own an Alchemy stack (alchemy.run.ts), with whether they have platform-bun.
-const alchemyStacks: { path: string; platformBun: boolean }[] = [];
+const ciPath = join(repo, ".calder/ci.ts");
+const ci = existsSync(ciPath) ? read(ciPath) : "";
+const calderStacks = new Map<string, { bun: boolean; at: string }>();
+
+// Calder's Alchemy tasks take a stack object, often shared by plan and deploy. Its config is
+// relative to its dir. Only that stack inherits the runner.
+const stackObjects = new Map<string, number>();
+
+scan(ci, 0, (i) => {
+  if (ci[i] === "{") {
+    const name = /\bconst\s+(\w+)\s*=\s*$/.exec(ci.slice(0, i))?.[1];
+
+    if (name !== undefined) stackObjects.set(name, i);
+  }
+
+  if (ci[i] !== "A" && ci[i] !== "s" && ci[i] !== "p") return false;
+
+  const call = /^(Alchemy\.(?:plan|deploy|destroy)\(\s*|(?:stack|placement):\s*)(\w+|\{)/.exec(
+    ci.slice(i),
+  );
+
+  if (call === null) return false;
+  const arg = call[2] ?? "";
+  const open = arg === "{" ? i + call[0].length - 1 : stackObjects.get(arg);
+
+  if (open === undefined) return false;
+  const close = closingBrace(ci, open);
+
+  if (close === undefined) return false;
+
+  const field = (key: string) => {
+    const entry = topLevelKey(ci, open, close, key);
+
+    return entry === undefined ? undefined : /^["']([^"']+)["']/.exec(ci.slice(entry.value))?.[1];
+  };
+
+  const runner = field("runner");
+
+  if (!call[0].startsWith("Alchemy.") && runner === undefined) return false;
+
+  const path = posix.join(field("dir") ?? ".", field("config") ?? "alchemy.run.ts");
+  calderStacks.set(path, {
+    bun: runner === "bun",
+    at: `.calder/ci.ts:${lineOf(ci, open)}`,
+  });
+
+  return false;
+});
+
+const alchemyStacks: { path: string; config: string; platformBun: boolean }[] = [];
 let repoNeedsNode = false;
 
 const migrateRoot = async (root: string) => {
@@ -693,16 +765,6 @@ const migrateRoot = async (root: string) => {
         );
       }
     }
-
-    // bunfig.toml takes the exclusions' comments below; package.json takes none.
-    for (const { key, lines } of comments.filter(
-      (c) => !c.key.startsWith("minimumReleaseAgeExclude ›"),
-    )) {
-      leftover(
-        "pnpm-workspace.yaml comments package.json can't carry, by the setting they explain (keep the reasons that still hold in a doc beside it, as Studienbuch's docs/internals/dependencies.md, linked from AGENTS.md)",
-        `${rel(workspaceFile)}: ${key}: ${lines.join(" ")}`,
-      );
-    }
   }
 
   const rootManifest = readManifest(manifestPath);
@@ -720,7 +782,6 @@ const migrateRoot = async (root: string) => {
   const dirs = workspaceDirs(root, rootManifest);
 
   const bunfig = join(root, "bunfig.toml");
-  const ours = !existsSync(bunfig) || (fromPnpm && read(bunfig).includes(bunfigMarker));
   const excludes: Exclude[] = ownPackages.map((name) => ({ name, comment: [] }));
 
   for (const name of workspace.minimumReleaseAgeExclude ?? []) {
@@ -730,13 +791,21 @@ const migrateRoot = async (root: string) => {
         `${rel(workspaceFile)}: ${name}`,
       );
     } else if (!excludes.some((e) => e.name === name)) {
-      const comment = comments.find((c) => c.key === `minimumReleaseAgeExclude › ${name}`);
-      excludes.push({ name, comment: comment?.lines ?? [] });
+      excludes.push({ name, comment: [] });
     }
   }
 
+  for (const entry of excludes) {
+    entry.comment = comments
+      .filter((c) => c.key === `minimumReleaseAgeExclude › ${entry.name}`)
+      .flatMap((c) => c.lines);
+  }
+
+  const generated = bunfigText(excludes);
+  const ours = !existsSync(bunfig) || (fromPnpm && read(bunfig) === generated);
+
   if (ours) {
-    writeFileSync(bunfig, bunfigText(excludes));
+    writeFileSync(bunfig, generated);
   } else if (!read(bunfig).includes("minimumReleaseAge")) {
     leftover("bunfig.toml without minimumReleaseAge", rel(bunfig));
   }
@@ -774,12 +843,27 @@ const migrateRoot = async (root: string) => {
     members.push({ path, manifest });
     migratedManifests.add(path);
 
-    if (own && needsNode(manifest)) repoNeedsNode = true;
+    const configs = has(manifest, "alchemy")
+      ? code.filter(
+          (file) =>
+            calderStacks.has(file) ||
+            /(^|\/)alchemy\.run\.[cm]?[jt]s$/.test(file) ||
+            /^\s*export default Alchemy\.Stack\(/m.test(read(join(repo, file))),
+        )
+      : [];
+
+    for (const config of configs) {
+      alchemyStacks.push({ path, config, platformBun: has(manifest, "@effect/platform-bun") });
+    }
+
+    const nodeTask = configs.some((file) => calderStacks.get(file)?.bun === false);
+
+    if (own && (needsNode(manifest) || nodeTask)) repoNeedsNode = true;
 
     // Code on @effect/platform-node runs on Node until it moves to @effect/platform-bun by hand, so
     // its types stay Node's.
     const onPlatformNode = code.some((file) => platformNodeImport.test(read(join(repo, file))));
-    const onBun = !needsNode(manifest) && !onPlatformNode;
+    const onBun = !needsNode(manifest) && !onPlatformNode && !nodeTask;
 
     // @expo/fingerprint ignores `**/node_modules/**/node_modules/**`, every path in pnpm's
     // node_modules/.pnpm, so it hashed no native module until Bun's flat layout.
@@ -795,17 +879,6 @@ const migrateRoot = async (root: string) => {
         'Expo apps to check the runtime-version policy of (with policy "fingerprint" the runtime version changes, because the fingerprint now hashes their native modules)',
         rel(path),
       );
-    }
-
-    // A library that only depends on Alchemy, such as a provider, runs no stack.
-    if (
-      has(manifest, "alchemy") &&
-      files.some(
-        (file) =>
-          /(^|\/)alchemy\.run\.[cm]?[jt]s$/.test(file) && packageDir(join(repo, file)) === dir,
-      )
-    ) {
-      alchemyStacks.push({ path, platformBun: has(manifest, "@effect/platform-bun") });
     }
 
     if (manifest["packageManager"] !== undefined) {
@@ -869,11 +942,9 @@ const migrateRoot = async (root: string) => {
       if (
         dir !== repo &&
         license !== undefined &&
-        !files.some(
-          (file) => /(^|\/)LICEN[CS]E(\.\w+)?$/i.test(file) && dirname(join(repo, file)) === dir,
-        )
+        !readdirSync(dir).some((file) => /^LICEN[CS]E(\.\w+)?$/i.test(file))
       ) {
-        writeFileSync(join(dir, license), read(join(repo, license)));
+        writeFileSync(join(dir, license), read(join(repo, license)), { flag: "wx" });
         leftover(
           "LICENSE copied from the root into a published package (bun pm pack doesn't add it)",
           rel(join(dir, license)),
@@ -1009,7 +1080,9 @@ const migrateRoot = async (root: string) => {
   // Bun runs a script's file itself, so tsx goes once no script or import uses it.
   const usesTsx =
     members.some(({ manifest }) =>
-      Object.values(manifest.scripts ?? {}).some((c) => /(^|[\s;&|(])tsx\s/.test(c)),
+      Object.values(manifest.scripts ?? {}).some((c) =>
+        /(^|[=\s;&|("'`])tsx(?=$|[\s;&|)"'`/])/.test(c),
+      ),
     ) ||
     dirs.some((dir) =>
       ownCode(dir).some((file) => /["']tsx(\/[^"']*)?["']/.test(read(join(repo, file)))),
@@ -1046,8 +1119,15 @@ const migrateRoot = async (root: string) => {
   // as a dev shell, from inside the migration.
   run(["bun", "install", "--ignore-scripts"], root);
 
-  if (ours) {
-    const locked = lockedPackages(join(root, "bun.lock"));
+  leftover(
+    "Installs that skipped lifecycle scripts (after reviewing the changes, run `bun install --force --frozen-lockfile` here to run trusted hooks and prepare)",
+    rel(root),
+  );
+  const bunLock = join(root, "bun.lock");
+  let written = ours ? excludes : [];
+
+  if (ours && existsSync(bunLock)) {
+    const locked = lockedPackages(bunLock);
 
     const kept = excludes.filter(
       (e) =>
@@ -1064,19 +1144,30 @@ const migrateRoot = async (root: string) => {
       );
     }
 
+    written = kept;
     writeFileSync(bunfig, bunfigText(kept));
   }
 
-  // Bun runs only trustedDependencies' install scripts, so a script that ran before may be blocked now.
-  const untrusted = Bun.spawnSync(["bun", "pm", "untrusted"], { cwd: root });
+  for (const { key, lines } of comments) {
+    if (written.some((e) => key === `minimumReleaseAgeExclude › ${e.name}`)) continue;
+    leftover(
+      "pnpm-workspace.yaml comments package.json can't carry, by the setting they explain (keep the reasons that still hold in a doc beside it, as Studienbuch's docs/internals/dependencies.md, linked from AGENTS.md)",
+      `${rel(workspaceFile)}: ${key}: ${lines.join(" ")}`,
+    );
+  }
 
-  if (untrusted.exitCode !== 0) {
+  // Bun runs only trustedDependencies' install scripts, so a script that ran before may be blocked now.
+  const untrusted = existsSync(bunLock)
+    ? Bun.spawnSync(["bun", "pm", "untrusted"], { cwd: root })
+    : undefined;
+
+  if (untrusted !== undefined && untrusted.exitCode !== 0) {
     leftover("bun pm untrusted failed (check blocked install scripts by hand)", rel(root));
   }
 
-  for (const m of untrusted.stdout
-    .toString()
-    .matchAll(/^\.\/(?:\S*\/)?node_modules\/(\S+) @(\S+)\n((?: ».*\n?)*)/gm)) {
+  for (const m of (untrusted?.stdout.toString() ?? "").matchAll(
+    /^\.\/(?:\S*\/)?node_modules\/(\S+) @(\S+)\n((?: ».*\n?)*)/gm,
+  )) {
     leftover(
       "Install scripts Bun blocks (trustedDependencies lacks them; `bun pm trust <name>` the ones the package needs)",
       `${rel(root)}: ${m[1]}@${m[2]} ${(m[3] ?? "").replaceAll(/\s*» /g, " ").trim()}`,
@@ -1240,12 +1331,16 @@ const rootInputs = (lock: Lock) =>
     ),
   );
 
-/** The root input that pins projects-sdk, and its node. */
-const sdkInput = (lock: Lock) =>
-  [...rootInputs(lock)].find(([, node]) => lock.nodes[node]?.original?.["repo"] === "projects-sdk");
+// Only a unique direct SDK input can be paired with a version in the adjacent declaration.
+const sdkInput = (lock: Lock) => {
+  const inputs = [...rootInputs(lock)].filter(
+    ([, node]) => lock.nodes[node]?.original?.["repo"] === "projects-sdk",
+  );
 
-/** Moves the projects-sdk node of the lockfile beside a moved pin to sdkTag. */
-const updateLock = (lockPath: string) => {
+  return inputs.length === 1 ? inputs[0] : undefined;
+};
+
+const updateLock = (lockPath: string, ref: string) => {
   if (!existsSync(lockPath)) return;
   const text = read(lockPath);
   const lock: Lock = JSON.parse(text);
@@ -1253,23 +1348,33 @@ const updateLock = (lockPath: string) => {
   const original = name === undefined ? undefined : lock.nodes[name]?.original;
 
   const byHand = (why: string) =>
-    leftover(`Lockfiles to move to the projects-sdk pin by hand (${why})`, rel(lockPath));
+    leftover(
+      `Lockfiles to move to the projects-sdk pin by hand (${why})`,
+      `${rel(lockPath)} -> ${ref}`,
+    );
 
   if (input === undefined || name === undefined || original?.["type"] !== "github") {
-    return byHand("no github input");
+    return byHand("no unique GitHub input");
   }
+
+  if (original["ref"] === ref) return;
 
   if (lockPath.endsWith("flake.lock")) {
     const update = Bun.spawnSync(["nix", "flake", "update", input], {
       cwd: dirname(lockPath),
     });
 
-    if (update.exitCode !== 0) byHand(`nix flake update: ${update.stderr.toString().trim()}`);
+    if (update.exitCode !== 0)
+      return byHand(`nix flake update: ${update.stderr.toString().trim()}`);
+    const updated: Lock = JSON.parse(read(lockPath));
+
+    if (updated.nodes[name]?.original?.["ref"] !== ref)
+      return byHand("nix flake update left a different ref");
 
     return;
   }
 
-  const url = `github:${original["owner"]}/${original["repo"]}/${sdkTag}`;
+  const url = `github:${original["owner"]}/${original["repo"]}/${ref}`;
   const prefetch = Bun.spawnSync(["nix", "flake", "prefetch", "--json", url]);
 
   if (prefetch.exitCode !== 0) {
@@ -1282,7 +1387,7 @@ const updateLock = (lockPath: string) => {
   lock.nodes[name] = {
     ...lock.nodes[name],
     locked: { lastModified, narHash: hash, owner, repo: sdkRepo, rev, type },
-    original: { ...original, ref: sdkTag },
+    original: { ...original, ref },
   };
   writeFileSync(lockPath, `${JSON.stringify(lock, null, 2)}${text.endsWith("\n") ? "\n" : ""}`);
 };
@@ -1293,8 +1398,9 @@ for (const file of files.filter(
   (f) => /(^|\/)(flake\.nix|devenv\.yaml)$/.test(f) && !notOwn.test(f),
 )) {
   const path = join(repo, file);
-  const lines = read(path).split("\n");
-  let moved = false;
+  const text = read(path);
+  const lines = text.split("\n");
+  const refs: string[] = [];
 
   lines.forEach((line, i) => {
     if (!/projects-sdk/.test(line) || !/url/.test(line)) return;
@@ -1315,26 +1421,30 @@ for (const file of files.filter(
         `projects-sdk pins to check (no version to compare; Bun projects need ${sdkTag} or later)`,
         `${file}:${i + 1}: ${line.trim()}`,
       );
-    } else if (olderThanSdk(version)) {
-      lines[i] = line.replace(ref, sdkTag);
-      moved = true;
+    } else {
+      const target = olderThanSdk(version) ? sdkTag : ref;
+      refs.push(target);
+
+      if (target === ref) return;
+      lines[i] = line.replace(ref, target);
       leftover(
-        `projects-sdk pins moved to ${sdkTag}, with their lockfiles (Bun projects need it: its fetchBunDeps gives every system one hash)`,
-        `${file}:${i + 1}: ${ref} -> ${sdkTag}`,
+        `projects-sdk URLs moved to ${sdkTag} (its fetchBunDeps gives every system one hash)`,
+        `${file}:${i + 1}: ${ref} -> ${target}`,
       );
     }
   });
 
-  if (moved) {
-    writeFileSync(path, lines.join("\n"));
-    updateLock(join(dirname(path), file.endsWith("flake.nix") ? "flake.lock" : "devenv.lock"));
-  }
+  if (lines.join("\n") !== text) writeFileSync(path, lines.join("\n"));
+
+  // A failed refresh leaves the new URL and an old lock. The lock itself tells us to retry.
+  const lockPath = join(dirname(path), file.endsWith("flake.nix") ? "flake.lock" : "devenv.lock");
+
+  if (refs.length === 1 && refs[0] !== undefined) updateLock(lockPath, refs[0]);
+  else if (refs.length > 1) leftover("Multiple projects-sdk pins (update the lock by hand)", file);
 }
 
-const ciPath = join(repo, ".calder/ci.ts");
-
 if (existsSync(ciPath)) {
-  const text = read(ciPath);
+  const text = ci;
   const stdImport = /import \{([^}]*)\} from "@calder-ci\/std"(;?)/;
   const imported = stdImport.exec(text);
   let rewritten = text;
@@ -1411,17 +1521,21 @@ if (existsSync(ciPath)) {
   // Calder inputs such as Files.of("pnpm-lock.yaml") name Bun's files.
   const pnpmFile = /(["'`])((?:[\w.-]+\/)*)pnpm-(lock|workspace)\.yaml\1/g;
 
-  for (const m of rewritten.matchAll(pnpmFile)) {
-    leftover(
-      "Calder inputs moved from pnpm's files to Bun's (bun.lock, and bunfig.toml for pnpm-workspace.yaml's settings)",
-      `${rel(ciPath)}:${lineOf(rewritten, m.index)}: ${m[0]}`,
-    );
-  }
-
   rewritten = rewritten.replace(
     pnpmFile,
-    (_, quote: string, dir: string, kind: string) =>
-      `${quote}${dir}${kind === "lock" ? "bun.lock" : "bunfig.toml"}${quote}`,
+    (match: string, quote: string, dir: string, kind: string, offset: number) => {
+      const target = kind === "lock" ? "bun.lock" : "bunfig.toml";
+      const root = resolve(repo, dir);
+
+      if (!roots.includes(root) || !existsSync(join(root, target))) return match;
+
+      leftover(
+        "Calder inputs moved from pnpm's files to Bun's (bun.lock, and bunfig.toml for pnpm-workspace.yaml's settings)",
+        `${rel(ciPath)}:${lineOf(rewritten, offset)}: ${match}`,
+      );
+
+      return `${quote}${dir}${target}${quote}`;
+    },
   );
 
   if (rewritten !== text) {
@@ -1601,11 +1715,41 @@ const inProcess = (text: string, index: number) => {
   return false;
 };
 
-// Where the Alchemy CLI runs on Bun, by install root: `bun alchemy` or `--bun` in a script or a doc,
-// or under "*" for every root, Calder's `runner: "bun"`. `bunx alchemy` runs the bin's Node
-// shebang when Node is on PATH.
+// A script or doc can name the CLI runtime when Calder doesn't. `bunx alchemy` uses Node's shebang.
 const alchemyOnBun = new Map<string, string[]>();
-let nixReleases = false;
+const releases = new Map<string, string | undefined>();
+
+// Follow the local src binding and the fileset root in fetchPnpmDeps. An argument supplied
+// by another file or a computed root needs the release build itself.
+const releaseRoot = (path: string, text: string, open: number) => {
+  const close = closingBrace(text, open);
+
+  if (close === undefined) return undefined;
+  const body = text.slice(open, close);
+
+  const source =
+    /\bsrc\s*=\s*([\w-]+)\s*;/.exec(body)?.[1] ??
+    (/\binherit\b[^;]*\bsrc\s*;/.test(body) ? "src" : undefined);
+
+  const binding = source === undefined ? body : text;
+  const key = source ?? "src";
+  const values = [...binding.matchAll(new RegExp(`\\b${key}\\s*=\\s*([^;]+);`, "g"))];
+  const value = values[0]?.[1]?.trim();
+
+  if (values.length !== 1 || value === undefined) return undefined;
+  const literal = /^(?:\.\.?\/)[\w./-]+$/;
+
+  if (literal.test(value)) return resolve(dirname(path), value);
+
+  if (!/\.(?:toSource|projectSource)\s*\{/.test(value)) return undefined;
+  const roots = /\binherit\s+root$/.test(value) ? text : value;
+  const matches = [...roots.matchAll(/\broot\s*=\s*([./\w-]+)\s*(?:;|$)/g)];
+  const root = matches[0]?.[1];
+
+  return matches.length === 1 && root !== undefined && literal.test(root)
+    ? resolve(dirname(path), root)
+    : undefined;
+};
 
 for (const file of gitFiles("--cached", "--others", "--exclude-standard")) {
   const path = join(repo, file);
@@ -1657,10 +1801,10 @@ for (const file of gitFiles("--cached", "--others", "--exclude-standard")) {
     if (
       /\bbun\s+(run\s+)?alchemy\b|\bbunx?\s+(-\S+\s+)*--bun\s+(-\S+\s+|run\s+)*alchemy\b/.test(
         line,
-      ) ||
-      (file === ".calder/ci.ts" && /\brunner:\s*["']bun["']/.test(line))
+      ) &&
+      file !== ".calder/ci.ts"
     ) {
-      const root = file === ".calder/ci.ts" ? "*" : rootOf(path);
+      const root = rootOf(path);
       alchemyOnBun.set(root, [...(alchemyOnBun.get(root) ?? []), at]);
     }
 
@@ -1696,7 +1840,13 @@ for (const file of gitFiles("--cached", "--others", "--exclude-standard")) {
         `${at}: ${line.trim()} (${lockedEffect(path)})`,
       );
     } else if (file.endsWith(".nix") && /\b(fetchPnpmDeps|pnpmConfigHook)\b/.test(line)) {
-      nixReleases ||= !comment;
+      const call = /\bfetchPnpmDeps\s*\{/.exec(line);
+
+      if (!comment && call !== null) {
+        const root = releaseRoot(path, text, start + call.index + call[0].length - 1);
+        releases.set(at, root);
+      }
+
       leftover(
         'fetchPnpmDeps and pnpmConfigHook call sites (use fetchBunDeps with os = "*"; cpu = "*" for one hash on every system, and bunConfigHook: projects-sdk docs/toolchain.md, "A Bun project\'s release")',
         `${at}: ${line.trim()}`,
@@ -1719,7 +1869,8 @@ for (const file of gitFiles("--cached", "--others", "--exclude-standard")) {
       file.endsWith(".nix") &&
       /\b(buildNpmPackage|fetchNpmDeps|npmConfigHook)\b/.test(line)
     ) {
-      nixReleases = true;
+      if (!comment && /\b(buildNpmPackage|fetchNpmDeps)\s*\{/.test(line))
+        releases.set(at, undefined);
       leftover(
         'buildNpmPackage call sites (build with stdenvNoCC.mkDerivation, fetchBunDeps with os = "*"; cpu = "*" and bunConfigHook: projects-sdk docs/toolchain.md, "A Bun project\'s release")',
         `${at}: ${line.trim()}`,
@@ -1764,53 +1915,79 @@ for (const [file, lines] of mentions) {
   leftover("Other mentions of pnpm", `${file}:${lines.join(",")}`);
 }
 
-for (const { path, platformBun } of alchemyStacks) {
-  const onBun = [...(alchemyOnBun.get(rootOf(path)) ?? []), ...(alchemyOnBun.get("*") ?? [])];
+for (const { path, config, platformBun } of alchemyStacks) {
+  const task = calderStacks.get(config);
+
+  const onBun =
+    task === undefined ? (alchemyOnBun.get(rootOf(path)) ?? []) : task.bun ? [task.at] : [];
+
+  const stack = `${rel(path)}: ${config}`;
 
   if (onBun.length === 0) {
     leftover(
       'Alchemy stacks that still run on Node (give the Calder stack or placement `runner: "bun"`, run the CLI as `bun alchemy`, and add @effect/platform-bun at the effect version bun.lock has: Alchemy beta.88 exits 1 under Bun without it)',
-      `${rel(path)} (${lockedEffect(path)}${platformBun ? "" : "; no @effect/platform-bun"})`,
+      `${stack} (${lockedEffect(path)}${platformBun ? "" : "; no @effect/platform-bun"})`,
     );
   } else if (!platformBun) {
     leftover(
       "Alchemy on Bun without @effect/platform-bun (Alchemy beta.88 exits 1 under Bun without it; add it at the effect version bun.lock has)",
-      `${rel(path)} (${lockedEffect(path)}; runs on Bun at ${onBun.join(", ")})`,
+      `${stack} (${lockedEffect(path)}; runs on Bun at ${onBun.join(", ")})`,
     );
   }
 }
 
-/**
- * The command that prints the root's fetchBunDeps hash, from the Bun and the SDK the repository's
- * lockfile pins. With `os = "*"` and `cpu = "*"` every system gets that hash.
- */
-const depsHashCommand = () => {
-  const lockName = ["flake.lock", "devenv.lock"].find((f) => existsSync(join(repo, f)));
+const depsHashCommand = (root: string | undefined) => {
+  if (root === undefined) return undefined;
+  const manifest = join(root, "package.json");
 
-  if (lockName === undefined) return undefined;
-  const lock: Lock = JSON.parse(read(join(repo, lockName)));
+  if (
+    !roots.includes(root) ||
+    !migratedManifests.has(manifest) ||
+    !existsSync(join(root, "bun.lock"))
+  )
+    return undefined;
+  const lockPath = join(repo, "flake.lock");
+
+  if (!existsSync(lockPath)) return undefined;
+  const lock: Lock = JSON.parse(read(lockPath));
   const sdk = sdkInput(lock)?.[1];
   const nixpkgs = rootInputs(lock).get("nixpkgs");
 
   if (sdk === undefined || nixpkgs === undefined) return undefined;
-  const patches = Object.values(readManifest(join(repo, "package.json")).patchedDependencies ?? {});
+  const ref = lock.nodes[sdk]?.original?.["ref"];
+
+  const version = /^v?(\d+)\.(\d+)\.(\d+)$/
+    .exec(ref ?? "")
+    ?.slice(1)
+    .map(Number);
+
+  if (version === undefined || olderThanSdk(version)) return undefined;
+
+  const patches = Object.values(readManifest(manifest).patchedDependencies ?? {});
 
   const sources = [
-    ...[...migratedManifests].flatMap((p) => (rootOf(p) === repo ? [rel(p)] : [])),
+    ...[...migratedManifests].flatMap((p) => (rootOf(p) === root ? [relative(root, p)] : [])),
     "bun.lock",
-    ...(existsSync(join(repo, "bunfig.toml")) ? ["bunfig.toml"] : []),
+    ...(existsSync(join(root, "bunfig.toml")) ? ["bunfig.toml"] : []),
     ...patches,
   ];
 
-  const fileset = sources.map((file) => `(./. + "/${file}")`).join(" ");
+  // The command is both shell and Nix source. Use the manual instructions for other names.
+  if (
+    ![sdk, nixpkgs, rel(root), ...sources].every(
+      (part) => /^[\w@.+/-]+$/.test(part) && !part.split("/").includes(".."),
+    )
+  )
+    return undefined;
+  const fileset = sources.map((file) => `(root + "/${file}")`).join(" ");
 
-  return `nix build --no-link --impure --expr 'let lock = builtins.fromJSON (builtins.readFile ./${lockName}); input = node: builtins.fetchTree lock.nodes.\${node}.locked; pkgs = import "\${input "${nixpkgs}"}" { }; in (pkgs.callPackage "\${input "${sdk}"}/lib/fetch-bun-deps.nix" { }) { pname = "deps"; version = "0"; src = pkgs.lib.fileset.toSource { root = ./.; fileset = pkgs.lib.fileset.unions [ ${fileset} ]; }; os = "*"; cpu = "*"; hash = ""; }' 2>&1 | grep 'got:'`;
+  return `nix build --no-link --impure --expr 'let lock = builtins.fromJSON (builtins.readFile ./flake.lock); input = node: builtins.fetchTree lock.nodes.\${node}.locked; pkgs = import "\${input "${nixpkgs}"}" { }; root = ./. + "/${rel(root)}"; in (pkgs.callPackage "\${input "${sdk}"}/lib/fetch-bun-deps.nix" { }) { pname = "deps"; version = "0"; src = pkgs.lib.fileset.toSource { inherit root; fileset = pkgs.lib.fileset.unions [ ${fileset} ]; }; os = "*"; cpu = "*"; hash = ""; }' 2>&1 | grep 'got:'`;
 };
 
-if (nixReleases) {
+for (const [at, root] of releases) {
   leftover(
-    `fetchBunDeps hash for the release (one for every system with os = "*" and cpu = "*", since projects-sdk ${sdkTag}; run in the repository)`,
-    depsHashCommand() ??
+    `fetchBunDeps hash for the release at ${at} (one for every system with os = "*" and cpu = "*", since projects-sdk ${sdkTag}; run in the repository)`,
+    depsHashCommand(root) ??
       'set the fetchBunDeps call\'s hash to "", build the release once and copy the hash after `got:`',
   );
 }
