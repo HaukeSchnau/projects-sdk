@@ -1963,10 +1963,24 @@ const depsHashCommand = (root: string | undefined) => {
 
   if (version === undefined || olderThanSdk(version)) return undefined;
 
+  const manifests = [...migratedManifests].filter((path) => rootOf(path) === root);
+
+  // Local dependencies need their directories in src, such as Calder's sdk/tsconfig.
+  for (const path of manifests) {
+    const member = readManifest(path);
+
+    if (
+      dependencyFields.some((field) =>
+        Object.values(member[field] ?? {}).some((range) => /^(?:file:|link:|\.\.?\/)/.test(range)),
+      )
+    )
+      return undefined;
+  }
+
   const patches = Object.values(readManifest(manifest).patchedDependencies ?? {});
 
   const sources = [
-    ...[...migratedManifests].flatMap((p) => (rootOf(p) === root ? [relative(root, p)] : [])),
+    ...manifests.map((path) => relative(root, path)),
     "bun.lock",
     ...(existsSync(join(root, "bunfig.toml")) ? ["bunfig.toml"] : []),
     ...patches,

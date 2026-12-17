@@ -105,8 +105,9 @@ isn't a leftover. Some entries come with the usual fix:
 - A `fetchPnpmDeps` call site: `fetchBunDeps` with `os = "*"; cpu = "*"`, so one hash serves every
   system, and `bunConfigHook`, as in [docs/toolchain.md](../docs/toolchain.md#a-bun-projects-release).
   When the script can trace the release's `src` to a migrated install root and find the inputs in
-  `flake.lock`, it prints a `nix build` command for that root. Otherwise, build the release with
-  `hash = ""` and copy the hash after `got:`.
+  `flake.lock`, it prints a `nix build` command for that root. Local dependencies such as
+  `link:./tsconfig` need more than the manifests. For those or an unknown source, build the
+  release with `hash = ""` and copy the hash after `got:`.
 - A native addon (a `.node` file) that links libstdc++, such as sharp's: nixpkgs' Bun doesn't load
   libstdc++ as Node does. A Nix package adds its path to the addon's RPATH with `patchelf`, and a
   dev shell sets `LD_LIBRARY_PATH`, as anna#14 does.
