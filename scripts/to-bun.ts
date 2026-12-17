@@ -702,9 +702,12 @@ scan(ci, 0, (i) => {
 
   if (ci[i] !== "A" && ci[i] !== "s" && ci[i] !== "p") return false;
 
-  const call = /^(Alchemy\.(?:plan|deploy|destroy)\(\s*|(?:stack|placement):\s*)(\w+|\{)/.exec(
-    ci.slice(i),
-  );
+  if (/\w/.test(ci[i - 1] ?? "")) return false;
+
+  // `stack: x`, `placement: { … }`, or the shorthand `{ stack, … }`.
+  const call =
+    /^(Alchemy\.(?:plan|deploy|destroy)\(\s*|(?:stack|placement):\s*)(\w+|\{)/.exec(ci.slice(i)) ??
+    /^()(stack|placement)\s*[,}]/.exec(ci.slice(i));
 
   if (call === null) return false;
   const arg = call[2] ?? "";
@@ -722,13 +725,20 @@ scan(ci, 0, (i) => {
   };
 
   const runner = field("runner");
+  const stackFields = ["dir", "config", "env", "shell", "setup", "runner"];
 
-  if (!call[0].startsWith("Alchemy.") && runner === undefined) return false;
+  if (
+    !call[0].startsWith("Alchemy.") &&
+    !stackFields.some((key) => topLevelKey(ci, open, close, key) !== undefined)
+  ) {
+    return false;
+  }
 
+  // A stack runs on Bun only if every task that runs it says so.
   const path = posix.join(field("dir") ?? ".", field("config") ?? "alchemy.run.ts");
   calderStacks.set(path, {
-    bun: runner === "bun",
-    at: `.calder/ci.ts:${lineOf(ci, open)}`,
+    bun: (calderStacks.get(path)?.bun ?? true) && runner === "bun",
+    at: calderStacks.get(path)?.at ?? `.calder/ci.ts:${lineOf(ci, open)}`,
   });
 
   return false;
@@ -858,11 +868,11 @@ const migrateRoot = async (root: string) => {
 
     const nodeTask = configs.some((file) => calderStacks.get(file)?.bun === false);
 
-    if (own && (needsNode(manifest) || nodeTask)) repoNeedsNode = true;
-
     // Code on @effect/platform-node runs on Node until it moves to @effect/platform-bun by hand, so
     // its types stay Node's.
     const onPlatformNode = code.some((file) => platformNodeImport.test(read(join(repo, file))));
+
+    if (own && (needsNode(manifest) || nodeTask || onPlatformNode)) repoNeedsNode = true;
     const onBun = !needsNode(manifest) && !onPlatformNode && !nodeTask;
 
     // @expo/fingerprint ignores `**/node_modules/**/node_modules/**`, every path in pnpm's
