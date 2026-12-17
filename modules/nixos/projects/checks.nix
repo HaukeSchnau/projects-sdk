@@ -38,9 +38,8 @@ let
       {
         fleet.services.projects = {
           defaultOwner = "demo";
-          # Only the bundle builder's paths are needed; nothing builds a bundle here.
           devenv = {
-            outPath = pkgs.emptyDirectory;
+            outPath = ./fixtures/devenv;
             packages.${system} = {
               devenv = pkgs.hello // {
                 version = "2.3.1";
@@ -57,7 +56,7 @@ let
         fleet.appDeployments.webhook.enable = false;
         projects.demo = {
           source = {
-            outPath = pkgs.emptyDirectory;
+            outPath = ./fixtures/release-only;
             lib.project = descriptor;
           };
           repository = {
@@ -105,6 +104,7 @@ in
 {
   project-controller = pkgs.callPackage ./controller/package.nix { };
   projects-module =
+    assert release.health.paths == [ "/healthz" ];
     assert
       release.grant.default == {
         endpoint = {

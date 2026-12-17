@@ -43,10 +43,13 @@ cloned and kept up to date.
 }
 ```
 
-`source` is the pinned repository. A repository with `devenv.nix` gets a
-prepared development bundle built from it; otherwise the host reads the
-flake's `lib.project`. `development = null` places a release only;
-`release = null` places development only.
+`source` is the pinned repository. With `development = null`, the host places
+only a release and reads the flake's `lib.project` when available. It evaluates
+`devenv.nix` only if the flake lacks that contract.
+
+With development enabled, the host prepares a bundle from `devenv.nix` when
+present. Otherwise it reads `lib.project`. Set `release = null` to place only
+development.
 
 ## Development
 
