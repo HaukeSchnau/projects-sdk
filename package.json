@@ -11,11 +11,11 @@
     "test": "vp test run"
   },
   "devDependencies": {
-    "@effect/tsgo": "^0.74.1",
+    "@effect/tsgo": "^0.78.0",
     "@schnau/tsconfig": "workspace:*",
     "@types/bun": "^1.4.5",
-    "tsrs": "7.1.0-beta.tsrs4",
-    "vite-plus": "^1.8.0"
+    "tsrs": "7.1.0-rc.5",
+    "vite-plus": "^1.11.0"
   },
   "trustedDependencies": [
     "esbuild"
