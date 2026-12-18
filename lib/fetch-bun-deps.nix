@@ -13,15 +13,21 @@
   # The project's package.json and bun.lock, and every workspace's package.json.
   src,
   hash,
-  # The platform whose optional dependencies the cache holds. `"*"` takes every platform's, which
-  # gives every system the same hash.
+  # The platforms whose optional dependencies the cache holds, each a value or a list of them. `"*"`
+  # takes every platform's. Values given, rather than these defaults, give every system the same hash.
   os ? stdenvNoCC.hostPlatform.node.platform,
   cpu ? stdenvNoCC.hostPlatform.node.arch,
   # The libc whose optional dependencies the cache holds: Nix's glibc for a Linux target, every libc
   # otherwise. It is always passed, because Bun's own default is glibc on Linux but every libc on
   # Darwin. A musl target passes `"musl"`.
-  libc ? if os == "linux" then "glibc" else "*",
+  libc ? if lib.toList os == [ "linux" ] then "glibc" else "*",
 }:
+let
+  # One flag per value: Bun takes a flag again for each platform it adds.
+  flags =
+    name: values:
+    lib.concatMapStringsSep " " (value: "--${name}=${lib.escapeShellArg value}") (lib.toList values);
+in
 stdenvNoCC.mkDerivation {
   pname = "${pname}-bun-deps";
   inherit version src;
@@ -36,7 +42,7 @@ stdenvNoCC.mkDerivation {
     # A workspace whose packages are all local fetches nothing, and Bun creates no cache.
     mkdir -p $out
     BUN_INSTALL_CACHE_DIR=$out bun install --frozen-lockfile --ignore-scripts --no-progress \
-      --os=${lib.escapeShellArg os} --cpu=${lib.escapeShellArg cpu} --libc=${lib.escapeShellArg libc} \
+      ${flags "os" os} ${flags "cpu" cpu} ${flags "libc" libc} \
       --backend=copyfile
     # Bun indexes its cache with absolute symlinks into it, which would tie the hash to the path. An
     # install finds the packages without them.
