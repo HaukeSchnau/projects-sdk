@@ -669,8 +669,15 @@ class Controller:
             self._save(registry)
         if created:
             self.report(f"Registered {instance['instanceKey']}.")
-        if self._provenance(instance).get("bundlePath") is None:
+        provenance = self._provenance(instance)
+        if provenance.get("bundlePath") is None:
             refresh_bundle = True
+        elif provenance["kind"] == "pinned" and not refresh_bundle:
+            # The host pins a bundle to its flake input, which can lag the checkout by many commits.
+            stale = contract.stale_sources(pathlib.Path(provenance["bundlePath"]), pathlib.Path(instance["checkout"]))
+            if stale:
+                self.report(f"The pinned Development bundle predates this checkout's {', '.join(stale)}; building one from the checkout.")
+                refresh_bundle = True
         try:
             return self._ensure_instance_runtime(identity, refresh_bundle=refresh_bundle)
         except ProjectError as error:

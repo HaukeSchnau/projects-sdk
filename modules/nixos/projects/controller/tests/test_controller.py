@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import copy
+import hashlib
 import io
 import json
 import pathlib
@@ -413,6 +414,22 @@ class CanonicalTest(ControllerTestCase):
         self.h.controller.endpoint_activate(instance["identity"], "web")
         self.assertEqual(self.h.registry()["instances"][instance["identity"]]["desiredState"], "active")
 
+    def test_a_pinned_bundle_older_than_the_checkout_is_rebuilt_on_up(self):
+        refreshed = write_bundle(self.h.root / "refreshed", descriptor())
+        build = mock.Mock(return_value={"kind": "checkout", "bundlePath": str(refreshed), "sourceDigest": "a" * 64})
+        self.h.controller.bundles.build = build
+        (self.h.checkout / "devenv.nix").write_text("{ }\n")
+        metadata = self.h.bundle / "share/project/bundle.json"
+        recorded = json.loads(metadata.read_text())
+        recorded["sources"] = {"devenv.nix": hashlib.sha256(b"{ }\n").hexdigest(), "devenv.yaml": None}
+        metadata.write_text(json.dumps(recorded))
+        self.h.controller.up(cwd=self.h.checkout, only="web")
+        self.assertEqual(build.call_count, 0)
+        (self.h.checkout / "devenv.nix").write_text("{ tasks = { }; }\n")
+        self.h.controller.up(cwd=self.h.checkout, only="web")
+        self.assertEqual(build.call_count, 1)
+        self.assertEqual(self.h.controller.bundle_status(cwd=self.h.checkout)["kind"], "checkout")
+
     def test_bundle_refresh_is_explicit(self):
         refreshed = write_bundle(self.h.root / "refreshed", descriptor())
         build = mock.Mock(return_value={"kind": "checkout", "bundlePath": str(refreshed), "sourceDigest": "a" * 64})
@@ -767,6 +784,17 @@ class CliTest(unittest.TestCase):
         self.assertEqual(cli.command_invocation(["dev", "--project", "app", "seed", "-x"]).project, "app")
         self.assertIsNone(cli.command_invocation(["dev", "up", "--only", "web"]))
         self.assertIsNone(cli.command_invocation(["prod", "--help"]))
+
+    def test_prod_with_a_named_project_needs_no_development_catalog(self):
+        with mock.patch.object(cli, "load_catalog", side_effect=ProjectError("no catalog")), \
+                mock.patch.object(cli.shutil, "which", return_value="/run/current-system/sw/bin/project-release-command"), \
+                mock.patch.object(cli.os, "execvpe", side_effect=SystemExit(0)) as execute:
+            with self.assertRaises(SystemExit):
+                cli.main(["-p", "jukebox", "prod", "invite", "ralf"])
+        self.assertEqual(
+            execute.call_args.args[1][-4:],
+            ["/run/current-system/sw/bin/project-release-command", "jukebox", "invite", "ralf"],
+        )
 
     def test_project_is_accepted_before_or_after_the_verb(self):
         parser = cli.parser()

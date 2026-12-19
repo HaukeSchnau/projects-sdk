@@ -15,9 +15,9 @@ import pathlib
 import shutil
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NoReturn
 
 from .controller import Controller
 from .registry import load_catalog
@@ -160,8 +160,13 @@ def print_bundle_status(status: dict[str, Any]) -> None:
         print(f"Path: {provenance['bundlePath']}")
 
 
-def run_release(controller: Controller, invocation: CommandInvocation, cwd: pathlib.Path) -> None:
-    """Hands `project prod` to the release adapter, which runs as the service user."""
+def run_release(invocation: CommandInvocation, cwd: pathlib.Path, discover: Callable[[pathlib.Path], str]) -> NoReturn:
+    """Hands `project prod` to the release adapter, which runs as the service user.
+
+    The adapter knows the host's Releases, so only `discover`, for a Project named by
+    the checkout rather than by `-p`, reads the Development catalog: a host that only
+    serves Releases has none.
+    """
     project, arguments = invocation.project, invocation.arguments
     if invocation.command == "status":
         status_parser = argparse.ArgumentParser(prog="project prod status")
@@ -171,9 +176,7 @@ def run_release(controller: Controller, invocation: CommandInvocation, cwd: path
         project = parsed.project or project
         arguments = ["--json"] if parsed.json else []
     if project is None:
-        project = controller.discovery.resolve(cwd).project
-    elif project not in controller.projects:
-        raise ProjectError(f"Unknown Project: {project}")
+        project = discover(cwd)
     if invocation.command == "status":
         tool, invocation_arguments = "project-release-status", [project, *arguments]
     else:
@@ -194,12 +197,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             if executable is None:
                 raise ProjectError("observability tooling is unavailable on this host")
             os.execv(executable, [executable, *rest[1:]])
-        controller = Controller(load_catalog())
         cwd = pathlib.Path.cwd()
         invocation = command_invocation(raw)
+        if invocation is not None and invocation.realization == "prod":
+            run_release(invocation, cwd, lambda path: Controller(load_catalog()).discovery.resolve(path).project)
+        controller = Controller(load_catalog())
         if invocation is not None:
-            if invocation.realization == "prod":
-                run_release(controller, invocation, cwd)
             controller.run_command(
                 cwd=cwd,
                 command_name=invocation.command,
