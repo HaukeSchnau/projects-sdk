@@ -23,9 +23,13 @@
   libc ? if lib.toList os == [ "linux" ] then "glibc" else "*",
 }:
 let
-  # One flag per value: Bun takes a flag again for each platform it adds.
+  # One flag per value: Bun takes a flag again for each platform it adds. With none, Bun would fall
+  # back to the building system's platform, and the hash would differ between systems.
   flags =
     name: values:
+    assert lib.assertMsg (
+      lib.toList values != [ ]
+    ) "fetchBunDeps: ${name} must name at least one value";
     lib.concatMapStringsSep " " (value: "--${name}=${lib.escapeShellArg value}") (lib.toList values);
 in
 stdenvNoCC.mkDerivation {
