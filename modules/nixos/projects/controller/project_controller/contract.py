@@ -46,7 +46,10 @@ def read_bundle(bundle: pathlib.Path, project: str) -> tuple[dict[str, Any], str
 
 
 def stale_sources(bundle: pathlib.Path, checkout: pathlib.Path) -> list[str]:
-    sources = json.loads((bundle / "share/project/bundle.json").read_text(encoding="utf-8")).get("sources", {})
+    metadata = bundle / "share/project/bundle.json"
+    if not metadata.is_file():
+        return []
+    sources = json.loads(metadata.read_text(encoding="utf-8")).get("sources", {})
     stale = []
     for name, digest in sorted(sources.items()):
         path = checkout / name
