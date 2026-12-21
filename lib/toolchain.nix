@@ -5,12 +5,9 @@
   pkgs,
   # The directory with the project's package.json and its pnpm-lock.yaml or bun.lock.
   root,
-  # A Bun project gets the real Node in place of the `node` that is Bun. It is the default until
-  # tsrs runs under Bun: its launcher execs the tsrs binary with stdout still non-blocking there,
-  # so `vp check` fails ("Linting could not start") once the lint output fills the pipe. Projects
-  # whose own tools need Node, such as Expo CLI or Electron, pass `realNode = true`, so the default
-  # can flip without them.
-  realNode ? true,
+  # A Bun project gets the real Node in place of the `node` that is Bun. Projects whose own tools
+  # need Node, such as Expo CLI, Electron or the tests of a package published to npm, pass it.
+  realNode ? false,
 }:
 let
   inherit (pkgs) lib stdenv;

@@ -4,11 +4,11 @@
 is the directory with the project's `package.json` and its lockfile, and the lockfile picks the
 tools:
 
-| `root` has                         | Call                                              | Returns            |
-| ---------------------------------- | ------------------------------------------------- | ------------------ |
-| `pnpm-lock.yaml`                   | `lib.toolchain { pkgs, root }`                    | `{ nodejs, pnpm }` |
-| `bun.lock` and no `pnpm-lock.yaml` | `lib.toolchain { pkgs, root }`                    | `{ bun, nodejs }`  |
-| `bun.lock` and no `pnpm-lock.yaml` | `lib.toolchain { pkgs, root, realNode = false; }` | `{ bun, node }`    |
+| `root` has                         | Call                                             | Returns            |
+| ---------------------------------- | ------------------------------------------------ | ------------------ |
+| `pnpm-lock.yaml`                   | `lib.toolchain { pkgs, root }`                   | `{ nodejs, pnpm }` |
+| `bun.lock` and no `pnpm-lock.yaml` | `lib.toolchain { pkgs, root }`                   | `{ bun, node }`    |
+| `bun.lock` and no `pnpm-lock.yaml` | `lib.toolchain { pkgs, root, realNode = true; }` | `{ bun, nodejs }`  |
 
 - `nodejs` is Node 26 (`nodejs-slim_26`, without npm and corepack).
 - `pnpm` is the pnpm that `packageManager` in `package.json` names, fetched from npm
@@ -37,15 +37,18 @@ it, and Vite+ finds Bun from `bun.lock`.
 scripts, `-e` and `-p`, and reports Bun's Node version in `process.version`. It rejects `--version`
 and `-v`, so `node --version` fails. Use `node -p process.version` instead.
 
-For now a Bun project gets the real Node by default, and `node` only with `realNode = false`. Under
-Bun, tsrs's launcher execs the tsrs binary with stdout still non-blocking, because Bun's stdout has
-no `_handle.setBlocking`. The binary then exits once the lint output fills the pipe, and `vp check`
-reports "Linting could not start" instead of the findings. A Studienbuch check with 4501 findings
-shows it: real Node lists them all, and the `node` that is Bun fails. The default flips to `node`
-once tsrs runs under Bun.
+A project with a tool that needs the real Node passes `realNode = true` and gets `nodejs` in place
+of `node`. Expo CLI and Metro, Electron, and the tests of a library published to npm are such tools.
 
-A project with a tool that needs the real Node passes `realNode = true` anyway, so the flip leaves it
-alone. Expo CLI and Metro, Electron, and the tests of a library published to npm are such tools.
+Two tools need a version that runs under Bun:
+
+- **tsrs 7.1.0-rc.3 or later**, as in Vite+ 1.11.0 or later. Under Bun, tsrs's launcher execs the
+  tsrs binary with stdout still non-blocking, because Bun's stdout has no `_handle.setBlocking`.
+  Older binaries exit once the lint output fills the pipe, and `vp check` reports "Linting could not
+  start" instead of the findings. Later ones wait and retry the write.
+- **Vitest 5.1.2 or later**, as in Vite+ 1.9.0 or later. Bun's `child.channel` has no `unref`,
+  and Vitest 5.1.1 calls it, so `vp test run` fails with "child.channel?.unref is not a function"
+  and runs no tests.
 
 ## A Bun project's release
 
