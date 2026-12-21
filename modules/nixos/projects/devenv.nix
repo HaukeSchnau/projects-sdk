@@ -189,8 +189,6 @@ let
     }
   );
   context = projectRuntime.developmentContext { inherit pkgs descriptor; };
-  # The SHA-256 of each file the bundle is built from, or null when it is absent, so
-  # `project dev up` can tell that a host's pinned bundle predates its checkout.
   sources = lib.genAttrs [ "devenv.nix" "devenv.yaml" "devenv.lock" "project.nix" ] (
     file:
     let
