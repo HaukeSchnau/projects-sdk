@@ -673,7 +673,6 @@ class Controller:
         if provenance.get("bundlePath") is None:
             refresh_bundle = True
         elif provenance["kind"] == "pinned" and not refresh_bundle:
-            # The host pins a bundle to its flake input, which can lag the checkout by many commits.
             stale = contract.stale_sources(pathlib.Path(provenance["bundlePath"]), pathlib.Path(instance["checkout"]))
             if stale:
                 self.report(f"The pinned Development bundle predates this checkout's {', '.join(stale)}; building one from the checkout.")

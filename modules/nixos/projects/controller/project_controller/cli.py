@@ -15,7 +15,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, NoReturn
 
@@ -64,7 +64,7 @@ def parser() -> argparse.ArgumentParser:
     bundle.add_argument(
         "bundle_action",
         choices=["status", "refresh", "reset"],
-        help="refresh builds from the checkout; reset returns to the pinned bundle",
+        help="refresh builds from the checkout; reset returns to the pinned bundle while it matches the checkout",
     )
     bundle.add_argument("--project", dest="verb_project", help=argparse.SUPPRESS)
     bundle.add_argument("--name")
@@ -160,13 +160,8 @@ def print_bundle_status(status: dict[str, Any]) -> None:
         print(f"Path: {provenance['bundlePath']}")
 
 
-def run_release(invocation: CommandInvocation, cwd: pathlib.Path, discover: Callable[[pathlib.Path], str]) -> NoReturn:
-    """Hands `project prod` to the release adapter, which runs as the service user.
-
-    The adapter knows the host's Releases, so only `discover`, for a Project named by
-    the checkout rather than by `-p`, reads the Development catalog: a host that only
-    serves Releases has none.
-    """
+def run_release(invocation: CommandInvocation, cwd: pathlib.Path) -> NoReturn:
+    """Hands `project prod` to the release adapter, which runs as the service user."""
     project, arguments = invocation.project, invocation.arguments
     if invocation.command == "status":
         status_parser = argparse.ArgumentParser(prog="project prod status")
@@ -176,14 +171,14 @@ def run_release(invocation: CommandInvocation, cwd: pathlib.Path, discover: Call
         project = parsed.project or project
         arguments = ["--json"] if parsed.json else []
     if project is None:
-        project = discover(cwd)
+        project = Controller(load_catalog()).discovery.resolve(cwd).project
     if invocation.command == "status":
         tool, invocation_arguments = "project-release-status", [project, *arguments]
     else:
         tool, invocation_arguments = "project-release-command", [project, invocation.command, *arguments]
     executable = shutil.which(tool)
     if executable is None:
-        raise ProjectError(f"{tool} is unavailable on this host")
+        raise ProjectError(f"{project} has no Release on this host; run it on the host that serves {project}")
     sudo = command_from_environment("PROJECT_RELEASE_SUDO", "/run/wrappers/bin/sudo")
     os.execvpe(sudo[0], [*sudo, "-n", executable, *invocation_arguments], os.environ)
 
@@ -200,10 +195,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         cwd = pathlib.Path.cwd()
         invocation = command_invocation(raw)
         if invocation is not None and invocation.realization == "prod":
-            run_release(invocation, cwd, lambda path: Controller(load_catalog()).discovery.resolve(path).project)
-        controller = Controller(load_catalog())
+            run_release(invocation, cwd)
         if invocation is not None:
-            controller.run_command(
+            Controller(load_catalog()).run_command(
                 cwd=cwd,
                 command_name=invocation.command,
                 arguments=invocation.arguments,
@@ -213,6 +207,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         args = parser().parse_args(raw)
+        controller = Controller(load_catalog())
         project = getattr(args, "verb_project", None) or args.project
         json_output = bool(getattr(args, "json", False))
         if not json_output:
