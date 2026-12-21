@@ -5,7 +5,7 @@
 # The bundle contains:
 #   bin/<name>-project-runtime  the devenv manager (devenv_manager.py)
 #   bin/project-context         the SDK's context runtime for development
-#   share/project/bundle.json   {schemaVersion, project, entrypoint}
+#   share/project/bundle.json   {schemaVersion, project, entrypoint, sources}
 #   share/project/project.json  the normalized Project contract
 {
   pkgs,
@@ -189,11 +189,21 @@ let
     }
   );
   context = projectRuntime.developmentContext { inherit pkgs descriptor; };
+  # The SHA-256 of each file the bundle is built from, or null when it is absent, so
+  # `project dev up` can tell that a host's pinned bundle predates its checkout.
+  sources = lib.genAttrs [ "devenv.nix" "devenv.yaml" "devenv.lock" "project.nix" ] (
+    file:
+    let
+      path = project.outPath + "/${file}";
+    in
+    if builtins.pathExists path then builtins.hashFile "sha256" path else null
+  );
   metadata = pkgs.writeText "${name}-bundle.json" (
     builtins.toJSON {
       schemaVersion = 2;
       project = name;
       entrypoint = "bin/${name}-project-runtime";
+      inherit sources;
     }
   );
 in

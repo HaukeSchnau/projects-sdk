@@ -664,7 +664,7 @@ let
           '') projectCommandRecords
         )}
         *)
-          echo "project-release-command: unknown Project: $project" >&2
+          echo "project-release-command: $project has no Release on this host; run it on the host that serves $project" >&2
           exit 66
           ;;
       esac
@@ -938,7 +938,7 @@ let
     options = parser.parse_args()
     catalog = read_json(CATALOG) or {}
     if options.project not in catalog:
-      parser.error(f"unknown Project: {options.project}")
+      parser.error(f"{options.project} has no Release on this host; run it on the host that serves {options.project}")
     value = collect(options.project, catalog[options.project])
     if options.json:
       print(json.dumps(value, indent=2, sort_keys=True))

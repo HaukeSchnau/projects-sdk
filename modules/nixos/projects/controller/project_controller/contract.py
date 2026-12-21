@@ -6,6 +6,7 @@ names, endpoint visibility, parameter values and which secrets are available.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import pathlib
 from typing import Any, cast
@@ -42,6 +43,24 @@ def read_bundle(bundle: pathlib.Path, project: str) -> tuple[dict[str, Any], str
     if descriptor.get("development") is None:
         raise ProjectError(f"Project {project} declares no Development realization")
     return descriptor, str(executable)
+
+
+def stale_sources(bundle: pathlib.Path, checkout: pathlib.Path) -> list[str]:
+    """The files a bundle was built from that the checkout has changed since.
+
+    Empty for a bundle that records no sources: one built before they were recorded.
+    """
+    try:
+        sources = json.loads((bundle / "share/project/bundle.json").read_text(encoding="utf-8"))["sources"]
+    except (OSError, json.JSONDecodeError, KeyError, TypeError):
+        return []
+    stale = []
+    for name, digest in sorted(sources.items()):
+        path = checkout / name
+        current = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+        if current != digest:
+            stale.append(name)
+    return stale
 
 
 def _endpoint(
