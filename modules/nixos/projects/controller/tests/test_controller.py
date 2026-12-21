@@ -9,7 +9,6 @@ import pathlib
 import subprocess
 import tempfile
 import threading
-import time
 import unittest
 from unittest import mock
 
@@ -488,12 +487,17 @@ class EndpointTest(ControllerTestCase):
             def __init__(self):
                 super().__init__()
                 self.lock, self.current, self.maximum = threading.Lock(), 0, 0
+                self.overlapped = threading.Event()
 
             def wait(self, protocol, port, health):
                 with self.lock:
                     self.current += 1
                     self.maximum = max(self.maximum, self.current)
-                time.sleep(0.08)
+                    if self.current == 2:
+                        self.overlapped.set()
+                # Stay until a second call is inside too, so allowed concurrency always shows on a loaded
+                # builder; a call kept out by single-flight waits the full timeout instead.
+                self.overlapped.wait(timeout=2)
                 with self.lock:
                     self.current -= 1
 
@@ -505,6 +509,7 @@ class EndpointTest(ControllerTestCase):
 
         def concurrently(calls):
             readiness.maximum = 0
+            readiness.overlapped.clear()
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
                 for future in [executor.submit(h.controller.endpoint_activate, *call) for call in calls]:
                     future.result()

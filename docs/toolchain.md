@@ -82,6 +82,10 @@ bunConfigHook = pkgs.callPackage "${sdk}/lib/bun-config-hook.nix" { };
 - `libc` names the libc of those builds. It defaults to `"glibc"`, Nix's libc, when `os` is
   `"linux"`, and to `"*"` otherwise. A release for a musl system passes `libc = "musl"`. Bun reads
   the flag since 1.4.4.
+- `os`, `cpu` and `libc` each take a list too, such as `os = [ "linux" "darwin" ]`, and the cache
+  then holds the builds that match any of its values. A release built for a few systems can list
+  them and share one hash without every platform's builds. An optional package that names no
+  `libc`, as macOS builds do, matches any `libc`, so `libc = "glibc"` keeps them.
 
 The shared hash covers registry packages, and holds only while these stay the same:
 
