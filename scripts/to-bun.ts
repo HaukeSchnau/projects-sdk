@@ -1,31 +1,17 @@
 // Moves one repository from pnpm to Bun: `bun scripts/to-bun.ts <repo-dir>`. See scripts/README.md.
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, posix, relative, resolve } from "node:path";
-
-type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
-
-interface Manifest {
-  [field: string]: Json | undefined;
-  name?: string;
-  private?: boolean;
-  scripts?: Record<string, string>;
-  dependencies?: Record<string, string>;
-  devDependencies?: Record<string, string>;
-  optionalDependencies?: Record<string, string>;
-  peerDependencies?: Record<string, string>;
-  overrides?: Record<string, string>;
-  patchedDependencies?: Record<string, string>;
-  imports?: Record<string, string | { [condition: string]: Json }>;
-  workspaces?:
-    | string[]
-    | {
-        packages?: string[];
-        catalog?: Record<string, string>;
-        catalogs?: Record<string, Record<string, string>>;
-      };
-  trustedDependencies?: string[];
-  engines?: Record<string, string>;
-}
+import { check } from "./check.ts";
+import {
+  dependencyFields,
+  has,
+  isExpoApp,
+  isPublished,
+  type Json,
+  type Manifest,
+  needsNode,
+  notOwn,
+} from "./manifest.ts";
 
 /** The pnpm-workspace.yaml settings this script reads. The others go to the report. */
 interface PnpmWorkspace {
@@ -60,10 +46,14 @@ const handled = new Set([
   "pmOnFail",
 ]);
 
+if (process.argv[2] === "--check") process.exit(check(process.argv.slice(3)));
+
 const repoArg = process.argv[2];
 
 if (repoArg === undefined) {
-  console.error("usage: bun scripts/to-bun.ts <repo-dir>");
+  console.error(
+    "usage: bun scripts/to-bun.ts <repo-dir> | --check [--exemptions <file>] <repo-dir>...",
+  );
   process.exit(2);
 }
 
@@ -203,9 +193,6 @@ const files = gitFiles("--cached", "--others", "--exclude-standard").filter((fil
   existsSync(join(repo, file)),
 );
 
-// Test fixtures, examples and vendored checkouts are not the repository's own packages.
-const notOwn = /(^|\/)(\.repos|fixtures|examples?)\//;
-
 // Every directory with its own lockfile installs on its own, such as a deploy stack.
 const lockRoots = [
   ...new Set([
@@ -218,13 +205,6 @@ const lockRoots = [
 
 const atHead = (file: string) =>
   Bun.spawnSync(["git", "-C", repo, "cat-file", "-e", `HEAD:${file}`]).exitCode === 0;
-
-const dependencyFields = [
-  "dependencies",
-  "devDependencies",
-  "optionalDependencies",
-  "peerDependencies",
-] as const;
 
 // A root that HEAD already installs with Bun, such as a test fixture, isn't this migration's.
 const roots = lockRoots.filter((root) => {
@@ -286,15 +266,6 @@ const packageDir = (path: string): string => {
 
   return packageDirs.has(dir) || dir === repo ? dir : packageDir(dir);
 };
-
-const has = (manifest: Manifest, dependency: string) =>
-  manifest.dependencies?.[dependency] !== undefined ||
-  manifest.devDependencies?.[dependency] !== undefined;
-
-const isExpoApp = (manifest: Manifest) => has(manifest, "expo");
-
-const isPublished = (manifest: Manifest) =>
-  manifest.name !== undefined && manifest.private !== true;
 
 const expoRuntimeVersions = (config: Json | undefined): Json[] => {
   if (!(config instanceof Object) || Array.isArray(config)) return [];
@@ -378,10 +349,6 @@ const runtimeVersionPolicy = (dir: string): "fingerprint" | "other" | "unknown" 
 
   return fromStatic;
 };
-
-// Expo CLI and Electron run on Node, and a package on npm is tested on the Node its users run.
-const needsNode = (manifest: Manifest) =>
-  isExpoApp(manifest) || has(manifest, "electron") || isPublished(manifest);
 
 const codeFile = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 
