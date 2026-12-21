@@ -35,7 +35,10 @@ it, and Vite+ finds Bun from `bun.lock`.
 `#!/usr/bin/env node` tool, such as `vp` and `vitest`, runs on Bun without a change to its scripts.
 `bun run` puts the same kind of symlink on `PATH` when no `node` is there. Bun's Node mode runs
 scripts, `-e` and `-p`, and reports Bun's Node version in `process.version`. It rejects `--version`
-and `-v`, so `node --version` fails. Use `node -p process.version` instead.
+and `-v`, so `node --version` fails. Use `node -p process.version` instead. It also drops the first
+argument after `-e` or `-p` ([oven-sh/bun#40482](https://github.com/oven-sh/bun/issues/40482)):
+`node -e 'console.log(process.argv)' a b` sees only `b`. Pass a script's values through an
+environment variable or stdin instead.
 
 A project with a tool that needs the real Node passes `realNode = true` and gets `nodejs` in place
 of `node`. Expo CLI and Metro, Electron, and the tests of a library published to npm are such tools.
