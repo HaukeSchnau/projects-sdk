@@ -197,8 +197,11 @@ const body = (props: ServiceProps) => ({
 });
 
 const refused = (props: ServiceProps) => (response: HttpClientResponse.HttpClientResponse) =>
-  Effect.flatMap(HttpClientResponse.schemaBodyJson(Refusal)(response), (refusal) =>
-    ServiceRefused.make({ service: props.name, reasons: refusal.reasons }),
+  response.pipe(
+    HttpClientResponse.schemaBodyJson(Refusal),
+    Effect.flatMap((refusal) =>
+      ServiceRefused.make({ service: props.name, reasons: refusal.reasons }),
+    ),
   );
 
 /**
