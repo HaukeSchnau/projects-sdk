@@ -42,16 +42,12 @@ environment variable or stdin instead.
 
 A project with a tool that needs the real Node passes `realNode = true` and gets `nodejs` in place
 of `node`. Expo CLI and Metro, Electron, and the tests of a library published to npm are such tools.
+The set holds one of the two, so a release that takes `nodejs` from the toolchain takes `node` once
+its project uses the default.
 
-Two tools need a version that runs under Bun:
-
-- **tsrs 7.1.0-rc.3 or later**, as in Vite+ 1.11.0 or later. Under Bun, tsrs's launcher execs the
-  tsrs binary with stdout still non-blocking, because Bun's stdout has no `_handle.setBlocking`.
-  Older binaries exit once the lint output fills the pipe, and `vp check` reports "Linting could not
-  start" instead of the findings. Later ones wait and retry the write.
-- **Vitest 5.1.2 or later**, as in Vite+ 1.9.0 or later. Bun's `child.channel` has no `unref`,
-  and Vitest 5.1.1 calls it, so `vp test run` fails with "child.channel?.unref is not a function"
-  and runs no tests.
+`node` needs Vite+ 1.11.0 or later. Under older ones `vp check` stops with "Linting could not
+start" once the lint output fills its pipe, and Vite+ before 1.9.0 fails `vp test` with
+"child.channel?.unref is not a function".
 
 ## A Bun project's release
 

@@ -1,12 +1,12 @@
 # The tools every TypeScript project shares, picked by its lockfile. A pnpm project gets Node from the
 # caller's nixpkgs and pnpm from npm at the version its `packageManager` names. A Bun project gets
-# Bun from the caller's nixpkgs and Node, or a `node` that is Bun. See docs/toolchain.md.
+# Bun from the caller's nixpkgs and a `node` that is Bun, or Node with `realNode`. See
+# docs/toolchain.md.
 {
   pkgs,
   # The directory with the project's package.json and its pnpm-lock.yaml or bun.lock.
   root,
-  # A Bun project gets the real Node in place of the `node` that is Bun. Projects whose own tools
-  # need Node, such as Expo CLI, Electron or the tests of a package published to npm, pass it.
+  # A Bun project gets the real Node in place of the `node` that is Bun.
   realNode ? false,
 }:
 let
