@@ -24,24 +24,21 @@ const standard = Project.standard({ flake: { ...flake, checks }, checks: gate })
 /**
  * A commit that raises a package's version stages it on npm. npm accepts tokenless publishing only
  * from GitHub, GitLab.com and CircleCI, so a maintainer approves each staged release with 2FA.
+ * `bun pm pack` runs the package's `prepack`, which builds the JavaScript that npm installs run.
  */
-const tsconfig = Npm.publish({
-  shell: flake.devShells.release,
-  setup: install,
-  token: "npm",
-  dir: "packages/tsconfig",
-  name: "publish-tsconfig",
-  after: gate,
-});
+const publish = (name: string) =>
+  Npm.publish({
+    shell: flake.devShells.release,
+    setup: install,
+    token: "npm",
+    dir: `packages/${name}`,
+    name: `publish-${name}`,
+    after: gate,
+  });
 
-// `bun pm pack` runs the package's `prepack`, which builds the JavaScript that npm installs run.
-const oxlint = Npm.publish({
-  shell: flake.devShells.release,
-  setup: install,
-  token: "npm",
-  dir: "packages/oxlint",
-  name: "publish-oxlint",
-  after: gate,
+export default Calder.project({
+  rules: [
+    ...standard.rules,
+    On.push("main", [publish("fleet"), publish("oxlint"), publish("tsconfig")]),
+  ],
 });
-
-export default Calder.project({ rules: [...standard.rules, On.push("main", [tsconfig, oxlint])] });
