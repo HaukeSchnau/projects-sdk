@@ -159,3 +159,31 @@ It also lists `#!/usr/bin/env node` shebangs and `node` in package.json scripts,
 Work through the report by hand. Review the trusted dependencies and lifecycle scripts in each
 migrated root. Run `bun install --force --frozen-lockfile` there to restore the hooks that
 `--ignore-scripts` skipped. Then run `bun run check`.
+
+### --check
+
+`bun scripts/to-bun.ts --check [--exemptions <file>] <repo-dir>...` changes nothing. It reads each
+repository and prints every departure from the toolchain the conventions name, with its file, line
+and fix, and exits 1 when it finds one. fleet's nightly `bun-conformance` step runs it over every
+repository of schnau. It reads only file names, `package.json`, `bunfig.toml`, `.nix` files and
+`.calder/ci.ts`, so it also works in a sparse checkout of just those and the `.gitignore` files,
+which git reads to list the files. It skips the same fixtures,
+examples and vendored checkouts as the migration.
+
+| Rule                             | Error when                                                                                                                                                       |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm-files`                     | `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `package-lock.json` or `yarn.lock` exists                                                                               |
+| `package-manager`                | a `package.json` sets `packageManager`                                                                                                                           |
+| `fetch-pnpm-deps`                | a `.nix` file calls `fetchPnpmDeps` or `pnpmConfigHook`, in a TypeScript repository or not                                                                       |
+| `calder-pnpm`                    | `.calder/ci.ts` calls `Pnpm.install`                                                                                                                             |
+| `bunfig`                         | a directory with `bun.lock` has no `bunfig.toml`, or one whose `[install] minimumReleaseAge` is under 86400                                                      |
+| `trusted-dependencies`           | the `package.json` beside a `bun.lock` lacks `trustedDependencies`                                                                                               |
+| `tsc`                            | a `package.json` script, a `.nix` file or a `cmd` in `.calder/ci.ts` runs `tsc`                                                                                  |
+| `typescript`                     | a package depends on `typescript` without `typescript-eslint` or `@astrojs/check`, which load it                                                                 |
+| `node-script`                    | a script runs `node` or `tsx` on a `.ts` file in a package that runs on Bun: not an Expo or Electron app, a published package, or one on `@effect/platform-node` |
+| `release-without-fetch-bun-deps` | a repository with `bun.lock` builds a derivation that names `node_modules` or `bun install`, and no `.nix` file uses `fetchBunDeps`                              |
+
+The exemptions file is a JSON array of `{ "repo", "rule"?, "path"?, "reason" }`. `repo` is the
+directory's name. An entry with neither `rule` nor `path` skips the repository. Otherwise it
+exempts the findings of that rule, under that path prefix, or both, and the output still lists them
+with the reason. fleet keeps the list, in `scripts/bun-conformance.json`.
