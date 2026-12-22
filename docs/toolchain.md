@@ -4,11 +4,11 @@
 is the directory with the project's `package.json` and its lockfile, and the lockfile picks the
 tools:
 
-| `root` has                         | Call                                              | Returns            |
-| ---------------------------------- | ------------------------------------------------- | ------------------ |
-| `pnpm-lock.yaml`                   | `lib.toolchain { pkgs, root }`                    | `{ nodejs, pnpm }` |
-| `bun.lock` and no `pnpm-lock.yaml` | `lib.toolchain { pkgs, root }`                    | `{ bun, nodejs }`  |
-| `bun.lock` and no `pnpm-lock.yaml` | `lib.toolchain { pkgs, root, realNode = false; }` | `{ bun, node }`    |
+| `root` has                         | Call                                             | Returns            |
+| ---------------------------------- | ------------------------------------------------ | ------------------ |
+| `pnpm-lock.yaml`                   | `lib.toolchain { pkgs, root }`                   | `{ nodejs, pnpm }` |
+| `bun.lock` and no `pnpm-lock.yaml` | `lib.toolchain { pkgs, root }`                   | `{ bun, node }`    |
+| `bun.lock` and no `pnpm-lock.yaml` | `lib.toolchain { pkgs, root, realNode = true; }` | `{ bun, nodejs }`  |
 
 - `nodejs` is Node 26 (`nodejs-slim_26`, without npm and corepack).
 - `pnpm` is the pnpm that `packageManager` in `package.json` names, fetched from npm
@@ -35,17 +35,19 @@ it, and Vite+ finds Bun from `bun.lock`.
 `#!/usr/bin/env node` tool, such as `vp` and `vitest`, runs on Bun without a change to its scripts.
 `bun run` puts the same kind of symlink on `PATH` when no `node` is there. Bun's Node mode runs
 scripts, `-e` and `-p`, and reports Bun's Node version in `process.version`. It rejects `--version`
-and `-v`, so `node --version` fails. Use `node -p process.version` instead.
+and `-v`, so `node --version` fails. Use `node -p process.version` instead. It also drops the first
+argument after `-e` or `-p` ([oven-sh/bun#40482](https://github.com/oven-sh/bun/issues/40482)):
+`node -e 'console.log(process.argv)' a b` sees only `b`. Pass a script's values through an
+environment variable or stdin instead.
 
-For now a Bun project gets the real Node by default, and `node` only with `realNode = false`. Under
-Bun, tsrs's launcher execs the tsrs binary with stdout still non-blocking, because Bun's stdout has
-no `_handle.setBlocking`. The binary then exits once the lint output fills the pipe, and `vp check`
-reports "Linting could not start" instead of the findings. A Studienbuch check with 4501 findings
-shows it: real Node lists them all, and the `node` that is Bun fails. The default flips to `node`
-once tsrs runs under Bun.
+A project with a tool that needs the real Node passes `realNode = true` and gets `nodejs` in place
+of `node`. Expo CLI and Metro, Electron, and the tests of a library published to npm are such tools.
+The set holds one of the two, so a release that takes `nodejs` from the toolchain takes `node` once
+its project uses the default.
 
-A project with a tool that needs the real Node passes `realNode = true` anyway, so the flip leaves it
-alone. Expo CLI and Metro, Electron, and the tests of a library published to npm are such tools.
+`node` needs Vite+ 1.11.0 or later. Under older ones `vp check` stops with "Linting could not
+start" once the lint output fills its pipe, and Vite+ before 1.9.0 fails `vp test` with
+"child.channel?.unref is not a function".
 
 ## A Bun project's release
 
