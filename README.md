@@ -72,8 +72,8 @@ Releases are lightweight tags `vMAJOR.MINOR.PATCH` on `main` (`git tag v0.2.0 <c
 name another rev than `flake.lock`. A release that changes an option, the descriptor schema or the
 provider's API in a way callers notice raises the minor version while the major is 0.
 
-`@schnau/tsconfig` and `@schnau/oxlint` release on their own, apart from the tags: a commit on `main`
-that raises a package's `version` stages it on npm, and a maintainer approves it
+`@schnau/fleet`, `@schnau/tsconfig` and `@schnau/oxlint` release on their own, apart from the tags: a
+commit on `main` that raises a package's `version` stages it on npm, and a maintainer approves it
 ([packages/tsconfig](packages/tsconfig/README.md#publish)).
 
 ## Checks

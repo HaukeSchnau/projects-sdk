@@ -1,6 +1,6 @@
 {
   "name": "@schnau/fleet",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Alchemy provider for services and placements on a projects-sdk host within its grant",
   "license": "MIT",
   "files": [
@@ -15,7 +15,7 @@
   },
   "scripts": {
     "build": "tsrs -p tsconfig.json",
-    "prepublishOnly": "tsrs -p tsconfig.json"
+    "prepack": "bun run build"
   },
   "devDependencies": {
     "@effect/platform-node": "4.2.1",

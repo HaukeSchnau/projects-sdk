@@ -63,9 +63,6 @@ The package is on npm:
 pnpm add -D @schnau/tsconfig
 ```
 
-A `deploy/` package whose `.npmrc` maps the `@schnau` scope to the private registry that serves
-`@schnau/fleet` gets the same versions from there.
-
 pnpm 11 and later install a version only a day after its release (`minimumReleaseAge`). Our own
 package can skip the wait:
 
@@ -79,14 +76,3 @@ minimumReleaseAgeExclude:
 
 Raise `version` and merge it. Calder's `publish-tsconfig` step then stages the release on npm, and a
 maintainer approves it with 2FA (`npm stage approve <stage>`; the step's log names the stage).
-
-The private registry is published by hand from a clean checkout of `main`, with a token that may
-write packages in your user `.npmrc` (`//<registry>:_authToken=<token>`):
-
-```sh
-cd packages/tsconfig
-npm publish --@schnau:registry=https://<registry>/
-```
-
-The package has no dependencies, so npm publishes it without an install. The registry goes in as
-the scope's setting because an `@schnau:registry` in your `.npmrc` would win over `--registry`.
