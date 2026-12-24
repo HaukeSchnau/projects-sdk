@@ -36,7 +36,37 @@ A grant limits:
 - `databases`: whether its services may have a PostgreSQL database each.
 
 A service belongs to the grant it is named after: grant `shop` holds `shop`, `shop-beta` and
-`shop-pr-12`. Grant names may not overlap that way.
+`shop-pr-12`.
+
+### Nested grants
+
+A pull request's preview runs the pull request's own code. Give previews a grant of their own when that
+code must not reach what `shop-beta` uses:
+
+```nix
+grants.shop = {
+  hostNames = [ "*.shop.example.net" ];
+  public = true;
+  services = 2;
+  memoryMax = "2G";
+  secretPrefixes = [ "projects/shop/" ];
+  databases = true;
+};
+grants.shop-pr = {
+  hostNames = [ "*.preview.shop.example.net" ];
+  services = 6;
+  memoryMax = "3G";
+  secretPrefixes = [ "projects/shop/previews/" ];
+  databases = true;
+};
+```
+
+- A service belongs to the innermost grant: `shop-pr-12` to `shop-pr`, `shop-beta` to `shop`. Only that
+  grant's limits hold for it, and it counts only against that grant's `services` and `memoryMax`.
+- The token of `shop-pr` opens `shop-pr` and `shop-pr-12`, and nothing else of `shop`. The token of
+  `shop` also opens `shop-pr-12`, within the limits of `shop-pr`.
+
+This protects `shop-beta` only while the runs that build pull requests get the token of `shop-pr` alone.
 
 The module enables PostgreSQL once a grant allows databases, and `postgresql.package` is then
 required, so the major version never follows `system.stateVersion` unnoticed. With sops-nix, the
@@ -60,9 +90,9 @@ Root on the host reaches the same API through `/run/fleet/controller.sock`, whic
 stops a service.
 
 A request carries `Authorization: Bearer <token>`: the grant's token, `HMAC-SHA256(key, grant)`
-with the key in `grantKeyFile`, or the token in `tokenFile`, which opens every service. An empty
-token or key opens nothing. Placements derive project tokens from the same kind of key, so one key
-serves both.
+with the key in `grantKeyFile`, or the token in `tokenFile`, which opens every service. The token of
+an enclosing grant opens the service too. An empty token or key opens nothing. Placements derive
+project tokens from the same kind of key, so one key serves both.
 
 A refusal answers 422 with every reason; reasons never quote a secret's value or SOPS key. A PUT
 or DELETE while the service deploys answers 423, and the client tries again.
@@ -208,10 +238,10 @@ fleet delete <service>          delete it, with the same rule for its database a
 `checks.<system>.service-controller` is a NixOS VM test. It deploys a service, rolls back a
 revision whose health check fails and one whose process exits, keeps the old revision when
 `prepare` fails, checks the grant's refusals and owners, deletes a preview with its database and a
-service without it, checks isolation, shrinks a grant's capacity and revokes a permission through
-switches, stops and deletes as an operator, loses its SSH host key, dumps, reboots, and prints `fleet
-status`. Its SOPS file is a path in the
-repository, as with sops-nix, encrypted to the VM's SSH host key. `service-controller-unit` tests
-the grant checks and the controller's decisions against a stubbed systemd, and decrypting and
-sealing with an SSH host key and with an age key through the real sops and age.
+service without it, checks isolation, shrinks a grant's capacity, revokes a permission and nests a
+grant in another through switches, stops and deletes as an operator, loses its SSH host key, dumps,
+reboots, and prints `fleet status`. Its SOPS file is a path in the repository, as with sops-nix,
+encrypted to the VM's SSH host key. `service-controller-unit` tests the grant checks and the
+controller's decisions against a stubbed systemd, and decrypting and sealing with an SSH host key and
+with an age key through the real sops and age.
 `service-controller-keys` checks which key the controller takes from sops-nix's options and its own.

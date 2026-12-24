@@ -86,12 +86,15 @@ def log(message: str) -> None:
 # Grants and specs
 
 
+def grants_of(name: str, grants: dict) -> list[str]:
+    """The grants a service is named after, as `<grant>` or `<grant>-<suffix>`, innermost first."""
+    return sorted((grant for grant in grants if name == grant or name.startswith(grant + "-")), key=len, reverse=True)
+
+
 def grant_of(name: str, grants: dict):
-    """The grant a service belongs to: the one it is named after, as `<grant>` or `<grant>-<suffix>`."""
-    for grant, limits in grants.items():
-        if name == grant or name.startswith(grant + "-"):
-            return grant, limits
-    return None, None
+    """The grant a service belongs to, whose limits hold for it: the innermost it is named after."""
+    grant = next(iter(grants_of(name, grants)), None)
+    return grant, grants.get(grant)
 
 
 def size(text) -> int | None:
@@ -1149,13 +1152,14 @@ def describe(name: str) -> dict:
 
 
 def token_for(key: bytes, grant: str) -> str:
-    """A grant's own token: whoever holds it can change that grant's services only."""
+    """A grant's own token: whoever holds it can change the services of that grant and of the grants
+    nested in it, each within its own grant's limits."""
     return hmac.new(key, grant.encode(), hashlib.sha256).hexdigest()
 
 
 def authorized(header: str, name: str) -> bool:
-    """Whether the bearer token is the host's token or the grant's. An empty token or key never
-    authorizes anything."""
+    """Whether the bearer token is the host's token or that of a grant the service is named after. An
+    empty token or key never authorizes anything."""
     if not header.startswith("Bearer "):
         return False
     given = header.removeprefix("Bearer ").strip()
@@ -1164,9 +1168,8 @@ def authorized(header: str, name: str) -> bool:
     admin = Path(CONFIG["tokenFile"]).read_text().strip() if CONFIG.get("tokenFile") else ""
     if admin and hmac.compare_digest(given, admin):
         return True
-    grant_name, _ = grant_of(name, CONFIG["grants"])
     key = Path(CONFIG["grantKeyFile"]).read_bytes().strip() if CONFIG.get("grantKeyFile") else b""
-    return grant_name is not None and bool(key) and hmac.compare_digest(given, token_for(key, grant_name))
+    return bool(key) and any(hmac.compare_digest(given, token_for(key, grant)) for grant in grants_of(name, CONFIG["grants"]))
 
 
 def handler(controller: Controller, operator: bool = False):

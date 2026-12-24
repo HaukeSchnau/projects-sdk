@@ -1,7 +1,7 @@
 # The service controller on one VM: deploys, rollbacks, a failed `prepare` that keeps the old
 # revision, the grant's refusals, owners, deletion with and without the database, isolation between
-# services, a grant that shrinks under running services, an undecryptable secret, dumps, a reboot,
-# and `fleet status`. `fleet-put` drives the API the way Fleet.Service does: PUT, then poll until
+# services, a grant that shrinks under running services, a grant nested in another, an undecryptable
+# secret, dumps, a reboot, and `fleet status`. `fleet-put` drives the API the way Fleet.Service does: PUT, then poll until
 # the host reports the generation's outcome.
 {
   pkgs,
@@ -192,6 +192,18 @@ pkgs.testers.runNixOSTest {
         lib.mkForce "256M";
       specialisation.revoked.configuration.fleet.services.serviceController.grants.shop.public =
         lib.mkForce false;
+      # Previews in a grant of their own, inside `shop`.
+      specialisation.nested.configuration.fleet.services.serviceController.grants = {
+        shop.services = lib.mkForce 1;
+        shop.memoryMax = lib.mkForce "512M";
+        shop-pr = {
+          hostNames = [ "*.preview.shop.example.net" ];
+          services = 1;
+          memoryMax = "256M";
+          secretPrefixes = [ "projects/shop/previews/" ];
+          databases = true;
+        };
+      };
     };
 
   testScript = ''
@@ -412,6 +424,53 @@ pkgs.testers.runNixOSTest {
         machine.wait_for_open_port(18110)
         machine.wait_until_succeeds("curl -sf http://127.0.0.1:18300/ready")
         assert [route["name"] for route in json.loads(machine.succeed("cat /var/lib/fleet/routes.json"))] == ["shop-beta"]
+
+    with subtest("previews in a nested grant run on across the switch, and their token opens nothing of the outer grant"):
+        SHOP_PR = token("shop-pr")
+        OWNER = {"stack": "Shop", "stage": "pr-4", "fqn": "Server"}
+        def preview(bundle="${bundles.second}", **fields):
+            return spec(bundle, **{
+                "endpoint": {"hostName": "pr-4.preview.shop.example.net", "visibility": "tailnet"},
+                "secrets": {"API_KEY": {"value": "sealed-value"}, "SMTP_PASSWORD": {"value": "captured"}},
+                "memory": {"max": "256M"}, "database": {"dropOnDelete": True}, **fields,
+            })
+        assert put("shop-pr-4", preview(), owner=OWNER)["outcome"] == "active"
+        def pids():
+            return [machine.succeed(f"systemctl show --property=MainPID --value fleet-service@{name}.service").strip() for name in ("shop-beta", "shop-pr-4")]
+        before = pids()
+        machine.succeed("/run/booted-system/specialisation/nested/bin/switch-to-configuration test")
+        machine.wait_for_open_port(18110)
+        assert pids() == before
+        assert [call("GET", name, {})[1]["violations"] for name in ("shop-beta", "shop-pr-4")] == [[], []]
+
+        # Beta, by any request, and a name beside the previews'.
+        for name in ("shop-beta", "shop", "shop-prod"):
+            assert call("GET", name, {}, SHOP_PR)[0] == 403, name
+            assert plan(name, preview(), SHOP_PR)[0] == 403, name
+            assert call("PUT", name, {**preview(), "owner": BETA, "adopt": True}, SHOP_PR)[0] == 403, name
+            assert call("DELETE", name, {"owner": BETA}, SHOP_PR)[0] == 403, name
+        # What belongs to beta, asked for under a preview's name.
+        for fields, reason in [
+            ({"secrets": {"T": {"sops": "projects/shop/smtp-password"}}}, "secret T names a SOPS key outside projects/shop/previews/, which shop-pr may read"),
+            ({"endpoint": {"hostName": "beta.shop.example.net"}}, "shop-pr may not claim beta.shop.example.net"),
+            ({"endpoint": {"hostName": "pr-4.preview.shop.example.net", "visibility": "public"}}, "shop-pr may not be public"),
+        ]:
+            for grant_token in (SHOP_PR, SHOP):
+                status, answer = call("PUT", "shop-pr-4", {**preview(**fields), "owner": OWNER}, grant_token)
+                assert status == 422 and reason in answer["reasons"], (reason, answer)
+        assert pids() == before
+
+        # Both deploys work, each with its own token, and the outer token may remove a preview.
+        assert put("shop-pr-4", preview("${bundles.first}"), SHOP_PR, OWNER)["outcome"] == "active"
+        assert put("shop-beta", spec("${bundles.first}"))["outcome"] == "active"
+        assert put("shop-beta", spec("${bundles.second}"))["outcome"] == "active"
+        status, answer = call("DELETE", "shop-pr-4", {"owner": OWNER}, SHOP_PR)
+        assert status == 200 and answer["databaseDropped"] is True, answer
+        assert put("shop-pr-4", preview(), SHOP_PR, OWNER)["outcome"] == "active"
+        assert call("DELETE", "shop-pr-4", {"owner": OWNER}, SHOP)[1]["deleted"] is True
+        machine.succeed("/run/booted-system/bin/switch-to-configuration test")
+        machine.wait_for_open_port(18110)
+        assert put("shop-beta", spec("${bundles.second}"))["status"] == 200
 
     with subtest("an operator stops a service until its stack deploys it, and deletes one; only root may"):
         machine.succeed("curl -sf --unix-socket /run/fleet/controller.sock http://localhost/services/shop-beta")
