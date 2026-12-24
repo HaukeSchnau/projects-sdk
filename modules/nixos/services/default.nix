@@ -115,7 +115,6 @@ let
     exec ${pkgs.python3}/bin/python3 ${source}/fleet.py "$@"
   '';
 
-  grantNames = lib.attrNames cfg.grants;
   grantType = lib.types.submodule {
     options = {
       hostNames = lib.mkOption {
@@ -169,7 +168,8 @@ in
       default = { };
       description = ''
         What each grant's services may do on this host. A service belongs to the grant it is named
-        after: `shop` holds `shop` and `shop-<anything>`.
+        after: `shop` holds `shop` and `shop-<anything>`. A grant `shop-pr` beside it is nested: it
+        holds `shop-pr` and `shop-pr-<anything>` with its own limits, and `shop` holds the rest.
       '';
     };
 
@@ -203,8 +203,8 @@ in
       default = null;
       description = ''
         File with the key of grant tokens: a grant's token is HMAC-SHA256(key, grant), so whoever
-        holds it can change that grant's services only. Placements derive project tokens the same
-        way, so one key serves both.
+        holds it can change the services of that grant and of the grants nested in it only. Placements
+        derive project tokens the same way, so one key serves both.
       '';
     };
 
@@ -341,14 +341,7 @@ in
         ++ map (name: {
           assertion = builtins.match "[a-z]([a-z0-9-]{0,23}[a-z0-9])?" name != null;
           message = "fleet.services.serviceController.grants.${name}: a grant is named like a service: lowercase letters, digits and hyphens, at most 25.";
-        }) grantNames
-        ++ lib.concatMap (
-          name:
-          map (other: {
-            assertion = !(lib.hasPrefix "${name}-" other);
-            message = "fleet.services.serviceController.grants: ${other} starts with ${name}-, so their services' names would overlap.";
-          }) grantNames
-        ) grantNames;
+        }) (lib.attrNames cfg.grants);
 
         environment.systemPackages = [ fleetCli ];
 

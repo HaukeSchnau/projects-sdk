@@ -53,6 +53,14 @@ class Grants(unittest.TestCase):
         self.assertEqual(grant_of("shop-pr-12", grants)[0], "shop")
         self.assertEqual(grant_of("shopping", grants), (None, None))
 
+    def test_a_service_belongs_to_the_innermost_of_nested_grants(self):
+        inner, outer = {"shop-pr": GRANT}, {"shop": GRANT}
+        for grants in ({**inner, **outer}, {**outer, **inner}):
+            self.assertEqual(grant_of("shop-pr", grants)[0], "shop-pr")
+            self.assertEqual(grant_of("shop-pr-12", grants)[0], "shop-pr")
+            self.assertEqual(grant_of("shop-prod", grants)[0], "shop")
+            self.assertEqual(grant_of("shop-beta", grants)[0], "shop")
+
     def test_a_valid_spec_is_kept_with_its_defaults(self):
         kept = check("shop-beta", "shop", GRANT, spec(database={}), [], {}, POSTGRES)
         self.assertEqual(kept["health"], {"path": "/ready", "timeoutSec": 60})
@@ -388,6 +396,38 @@ class Host(unittest.TestCase):
         self.assertFalse(fleet.authorized("Bearer " + hmac.new(b"", b"shop", hashlib.sha256).hexdigest(), "shop-beta"))
         (directory / "key").write_text("key")
         self.assertTrue(fleet.authorized("Bearer " + hmac.new(b"key", b"shop", hashlib.sha256).hexdigest(), "shop-beta"))
+
+    def test_a_token_opens_its_grant_and_the_grants_inside_it(self):
+        directory = Path(fleet.CONFIG["stateDir"])
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "key").write_text("key")
+        fleet.CONFIG.update({"grantKeyFile": str(directory / "key"), "grants": {"shop": GRANT, "shop-pr": GRANT, "blog": GRANT}})
+        opens = {
+            grant: [
+                name for name in ("shop", "shop-beta", "shop-prod", "shop-pr", "shop-pr-12", "blog")
+                if fleet.authorized("Bearer " + hmac.new(b"key", grant.encode(), hashlib.sha256).hexdigest(), name)
+            ]
+            for grant in ("shop", "shop-pr", "blog", "shop-beta")
+        }
+        self.assertEqual(opens, {
+            "shop": ["shop", "shop-beta", "shop-prod", "shop-pr", "shop-pr-12"],
+            "shop-pr": ["shop-pr", "shop-pr-12"],
+            "blog": ["blog"],
+            "shop-beta": [],
+        })
+
+    def test_nested_grants_have_budgets_of_their_own(self):
+        self.generation("shop-beta", 1, spec(), active=True)
+        self.generation("shop-pr-1", 1, spec(), active=True)
+        fleet.CONFIG["grants"] = {
+            "shop": {**GRANT, "services": 1, "memoryMax": "512M"},
+            "shop-pr": {**GRANT, "services": 1, "memoryMax": "512M"},
+        }
+        self.controller.check("shop-beta", spec())
+        self.controller.check("shop-pr-1", spec())
+        with self.assertRaises(Refused) as refused:
+            self.controller.check("shop-pr-2", spec())
+        self.assertIn("shop-pr may run 1 services, and runs 1 others", refused.exception.reasons)
 
 
 class Quoting(unittest.TestCase):
