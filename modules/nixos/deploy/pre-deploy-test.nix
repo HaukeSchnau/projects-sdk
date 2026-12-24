@@ -31,24 +31,28 @@ let
   };
   # Serves its health path, and as the task exits with the code in /run/pre-deploy-outcome, or
   # outlives its timeout for "hang".
-  artifact = pkgs.runCommand "demo-release" { } ''
-    mkdir -p $out/bin $out/share/project $out/www
-    cp ${pkgs.writeText "descriptor.json" (builtins.toJSON descriptor)} $out/share/project/descriptor.json
-    cat > $out/bin/project-release-runtime <<'SH'
-    #!${pkgs.runtimeShell}
-    if [ "$#" -eq 0 ]; then
-      exec ${pkgs.python3}/bin/python3 -m http.server ${toString servicePort} --bind 127.0.0.1 --directory ${placeholder "out"}/www
-    fi
-    outcome="$(${pkgs.coreutils}/bin/cat /run/pre-deploy-outcome)"
-    echo "wait-for-idle: $outcome"
-    ${pkgs.coreutils}/bin/sleep 1
-    if [ "$outcome" = hang ]; then
-      exec ${pkgs.coreutils}/bin/sleep 600
-    fi
-    exit "$outcome"
-    SH
-    chmod +x $out/bin/project-release-runtime
-  '';
+  release =
+    name:
+    pkgs.runCommand name { } ''
+      mkdir -p $out/bin $out/share/project $out/www
+      cp ${pkgs.writeText "descriptor.json" (builtins.toJSON descriptor)} $out/share/project/descriptor.json
+      cat > $out/bin/project-release-runtime <<'SH'
+      #!${pkgs.runtimeShell}
+      if [ "$#" -eq 0 ]; then
+        exec ${pkgs.python3}/bin/python3 -m http.server ${toString servicePort} --bind 127.0.0.1 --directory ${placeholder "out"}/www
+      fi
+      outcome="$(${pkgs.coreutils}/bin/cat /run/pre-deploy-outcome)"
+      echo "wait-for-idle: $outcome"
+      ${pkgs.coreutils}/bin/sleep 1
+      if [ "$outcome" = hang ]; then
+        exec ${pkgs.coreutils}/bin/sleep 600
+      fi
+      exit "$outcome"
+      SH
+      chmod +x $out/bin/project-release-runtime
+    '';
+  artifact = release "demo-release";
+  nextArtifact = release "demo-release-next";
 in
 pkgs.testers.runNixOSTest {
   name = "release-host-pre-deploy";
@@ -59,7 +63,10 @@ pkgs.testers.runNixOSTest {
       self.nixosModules.appDeployments
     ];
     virtualisation.memorySize = 1536;
-    virtualisation.additionalPaths = [ artifact ];
+    virtualisation.additionalPaths = [
+      artifact
+      nextArtifact
+    ];
     environment.systemPackages = [ pkgs.curl ];
     environment.etc."app-deployments-webhook-token".text = token;
     fleet.enable = true;
@@ -105,10 +112,10 @@ pkgs.testers.runNixOSTest {
         text, code = machine.succeed(f"{command} http://127.0.0.1:${toString webhookPort}{path}").rsplit("\n", 1)
         return int(code), json.loads(text)
 
-    def deploy(outcome):
+    def deploy(outcome, revision="aaaaaaa", artifact="${artifact}"):
         machine.succeed(f"echo {outcome} > /run/pre-deploy-outcome")
-        code, body = call("POST", "/deploy/demo", {"revision": "aaaaaaa", "storePath": "${artifact}", "source": "test"})
-        assert (code, body) == (202, {"accepted": True, "app": "demo", "revision": "aaaaaaa", "storePath": "${artifact}"}), (code, body)
+        code, body = call("POST", "/deploy/demo", {"revision": revision, "storePath": artifact, "source": "test"})
+        assert (code, body) == (202, {"accepted": True, "app": "demo", "revision": revision, "storePath": artifact}), (code, body)
         assert call("GET", "/status/demo")[1]["updating"], "the update runs after the answer"
         deadline = time.monotonic() + 120
         while True:
@@ -154,5 +161,15 @@ pkgs.testers.runNixOSTest {
         assert status["lastFailure"] is None and status["deferred"] is None, status
         machine.fail(f"test -e {state}/failed.json")
         machine.succeed("curl -fsS http://127.0.0.1:${toString servicePort}/")
+
+    with subtest("a service that doesn't stop keeps its release current, so the next update activates the new one"):
+        refusal = "/run/systemd/system/app-deployment-demo.service.d/refuse.conf"
+        machine.succeed(f"mkdir -p $(dirname {refusal}); printf '[Unit]\\nRefuseManualStop=yes\\n' > {refusal}; systemctl daemon-reload")
+        status = deploy(0, "bbbbbbb", "${nextArtifact}")
+        assert status["lastFailure"]["revision"] == "bbbbbbb", status
+        assert (status["revision"], status["pending"]) == ("aaaaaaa", "bbbbbbb"), status
+        machine.succeed(f"rm {refusal}; systemctl daemon-reload")
+        status = deploy(0, "bbbbbbb", "${nextArtifact}")
+        assert status["revision"] == "bbbbbbb" and status["lastFailure"] is None, status
   '';
 }

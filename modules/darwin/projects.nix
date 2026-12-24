@@ -290,7 +290,7 @@ let
         serviceActive = "service_active";
         # Without --wait, bootout returns while the service still stops, and launchd refuses to start it
         # until it's gone. --wait may block forever, so it gets longer than ExitTimeOut and no more.
-        stopService = "if service_loaded; then timeout 60 ${launchctl} bootout --wait \"$service_target\"; fi";
+        stopService = "if service_loaded; then timeout --kill-after=10 60 ${launchctl} bootout --wait \"$service_target\"; fi";
         startService = "start_service";
         restartService = "restart_service";
         activate = "as_release_user ${release.activationScript}";

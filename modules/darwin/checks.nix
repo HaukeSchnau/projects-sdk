@@ -115,6 +115,7 @@ in
         grep -Fq 'service_target="$service_domain/org.nixos.app-deployment-demo"' "$update"
         grep -Fq 'service_plist=~demo/Library/LaunchAgents/org.nixos.app-deployment-demo.plist' "$update"
         grep -Fq '/bin/launchctl kickstart -k "$service_target"' "$update"
+        grep -Fq '/bin/launchctl bootout --wait "$service_target"' "$update"
         grep -Fq 'if ! run_pre_deploy_task "$task" "$timeout"; then' "$update"
         grep -Fq 'timeout --kill-after=30 "$2s"' "$update"
         grep -Fq '.preDeployTasks[$task].failureMode' "$update"
