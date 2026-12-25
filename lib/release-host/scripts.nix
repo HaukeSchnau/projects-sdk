@@ -763,6 +763,13 @@ let
       rm -f "$deferred_file"
     ''}
 
+    ${lib.optionalString (isService && runsProjectActivation) ''
+      # Before the new release is recorded as current: if the stop fails, the next update starts over
+      # and doesn't skip the activation.
+      if [ "$new_store_path" != "$old_store_path" ]; then
+        ${supervisor.stopService}
+      fi
+    ''}
     if [ -n "$old_store_path" ]; then
       ln -sfn "$old_store_path" "$previous_link.next"
       mv -Tf "$previous_link.next" "$previous_link"
@@ -800,7 +807,6 @@ let
 
     ${lib.optionalString runsProjectActivation ''
       if [ "$new_store_path" != "$old_store_path" ]; then
-        ${lib.optionalString isService supervisor.stopService}
         if ! ${supervisor.activate}; then
           echo "app-deployment/${name}: activation failed" >&2
           if [ -n "$old_store_path" ]; then
@@ -856,7 +862,9 @@ let
 
     if [ -n "$old_store_path" ]; then
       echo "app-deployment/${name}: health failed, rolling back to $old_store_path" >&2
-      ${lib.optionalString (isService && runsProjectActivation) supervisor.stopService}
+      ${lib.optionalString (isService && runsProjectActivation) ''
+        { ${supervisor.stopService}; } || echo "app-deployment/${name}: the service didn't stop" >&2
+      ''}
       ln -sfn "$old_store_path" "$current_link.next"
       mv -Tf "$current_link.next" "$current_link"
       ${lib.optionalString isProject ''
