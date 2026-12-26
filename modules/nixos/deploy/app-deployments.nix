@@ -765,6 +765,7 @@ let
             ;
           inherit tokenPath;
           backend = app.backend;
+          deliveryMode = app.delivery.mode;
           endpoint = release.action;
           stateDir = "/var/lib/app-deployments/${name}";
           serviceUnit = lib.optionalString (app.backend == "service") "app-deployment-${name}.service";
@@ -812,7 +813,7 @@ let
       return result.stdout.strip() or None
 
     def remote_revision(app):
-      environment = os.environ.copy()
+      environment = os.environ | {"GIT_TERMINAL_PROMPT": "0"}
       token_path = app.get("tokenPath")
       if token_path:
         token = read_text(token_path)
@@ -823,7 +824,6 @@ let
           "GIT_CONFIG_COUNT": "1",
           "GIT_CONFIG_KEY_0": "http.extraHeader",
           "GIT_CONFIG_VALUE_0": f"Authorization: Basic {credentials}",
-          "GIT_TERMINAL_PROMPT": "0",
         })
       url = app["url"].removeprefix("git+")
       result = subprocess.run(
@@ -891,7 +891,10 @@ let
         "deferred": deferred
         if pending is not None and (deferred or {}).get("revision") == pending.get("revision")
         else None,
-        "upToDate": remote is not None and current == remote and pending is None,
+        # Null when it can't be known: cache delivery never reads the forge, so the host may have no access.
+        "upToDate": None
+        if remote is None and pending is None and app["deliveryMode"] == "cache"
+        else remote is not None and current == remote and pending is None,
         "compatibility": compatibility,
         "service": {
           "activeState": systemd_property(app["serviceUnit"], "ActiveState"),
@@ -903,7 +906,7 @@ let
         "health": health(runtime, plan, app["endpoint"]),
       }
       result["ready"] = (
-        result["upToDate"]
+        result["upToDate"] is not False
         and result["health"]["ok"]
         and (result["service"] is None or result["service"]["activeState"] == "active")
         and (compatibility is None or compatibility.get("compatible") is True)
@@ -913,7 +916,7 @@ let
     def print_human(value):
       short = lambda revision: revision[:12] if revision else "—"
       print(f"{value['project']}: {'ready' if value['ready'] else 'attention needed'}")
-      print(f"  remote {value['branch']}: {short(value['remoteRevision'])}")
+      print(f"  remote {value['branch']}: {short(value['remoteRevision']) if value['remoteRevision'] else 'unknown, the forge could not be read'}")
       print(f"  active / previous: {short(value['activeRevision'])} / {short(value['previousRevision'])}")
       print(f"  pending promotion: {short(value['pendingRevision'])}")
       deferred = value.get("deferred")

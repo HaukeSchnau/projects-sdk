@@ -191,8 +191,9 @@ depending on deployment state paths or service account names.
 
 The root-only `project-release-status <project> [--json]` adapter reports the remote branch,
 active/previous/pending revisions, descriptor compatibility, service state and restart count,
-public health checks, and the last updater result. It deliberately omits Nix store paths. Private
-host tooling can present it without duplicating the deployment state model.
+public health checks, and the last updater result. With cache delivery the host may be unable to
+read the forge; then `upToDate` is null and doesn't count against `ready`. It deliberately omits
+Nix store paths. Private host tooling can present it without duplicating the deployment state model.
 
 The reusable Gitea workflow builds a Project's immutable Release, waits for
 cache publication, and promotes the exact store path. The calling repository
