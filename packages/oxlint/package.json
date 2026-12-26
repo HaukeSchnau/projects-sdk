@@ -24,18 +24,18 @@
     "prepack": "bun run build"
   },
   "dependencies": {
-    "@oxlint/plugins": "1.98.0"
+    "@oxlint/plugins": "1.99.0"
   },
   "devDependencies": {
-    "@effect/tsgo": "^0.79.0",
+    "@effect/tsgo": "^0.80.0",
     "@schnau/tsconfig": "workspace:*",
     "@types/node": "^24.0.0",
-    "tsrs": "7.1.0-rc.5",
-    "vite-plus": "^1.11.1"
+    "tsrs": "7.1.0",
+    "vite-plus": "^1.12.0"
   },
   "peerDependencies": {
-    "@effect/tsgo": "^0.73.4 || ^0.74.0 || ^0.79.0",
-    "vite-plus": "^1.11.1"
+    "@effect/tsgo": "^0.73.4 || ^0.74.0 || ^0.79.0 || ^0.80.0",
+    "vite-plus": "^1.12.0"
   },
   "peerDependenciesMeta": {
     "@effect/tsgo": {
