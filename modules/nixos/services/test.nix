@@ -69,6 +69,8 @@ let
       case "''${1:-}" in
         crash)
           kill -SEGV $$ ;;
+        wait)
+          exec ${pkgs.coreutils}/bin/sleep 30 ;;
         connect)
           exec ${psql} "postgresql:///$2?host=/run/postgresql&user=$USER" -At -c "SELECT 1" ;;
         bind)
@@ -530,8 +532,13 @@ pkgs.testers.runNixOSTest {
         starts = ["", "systemd-run --quiet --wait --property=LimitCORE=infinity /run/current-system/sw/bin/"]
         for crashes, start in enumerate(starts, 1):
             machine.fail(f"{start}fleet console shop-beta crash")
-            # systemd-coredump records every crash, also one it stores nothing of.
-            machine.wait_until_succeeds(f"test $(coredumpctl list --no-pager --no-legend | wc -l) = {crashes}", timeout=30)
+            # systemd-coredump records every crash once it is done with it, also one it stores nothing of.
+            machine.wait_until_succeeds(f"test $(coredumpctl list --no-pager | grep -c SIGSEGV) = {crashes}", timeout=30)
+        # The operator's side of the console, which an interactive one's output passes through.
+        machine.succeed("systemd-run --quiet --unit=operator --property=LimitCORE=infinity /run/current-system/sw/bin/fleet console shop-beta wait")
+        machine.wait_until_succeeds("systemctl is-active --quiet 'fleet-console-shop-beta-*'", timeout=30)
+        machine.succeed("systemctl kill --signal=SEGV operator.service")
+        machine.wait_until_succeeds("test $(coredumpctl list --no-pager | grep -c SIGSEGV) = 3", timeout=30)
         print(machine.succeed("coredumpctl list --no-pager"))
         machine.succeed("test -z \"$(ls /var/lib/systemd/coredump)\"")
 

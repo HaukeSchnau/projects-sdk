@@ -12,6 +12,7 @@ Usage:
 import http.client
 import json
 import os
+import resource
 import socket
 import sys
 import time
@@ -128,6 +129,8 @@ def console(arguments: list[str]) -> int:
         return 1
     terminal = "--pty" if sys.stdin.isatty() and sys.stdout.isatty() else "--pipe"
     args = fleet.transient(name, record, f"fleet-console-{name}-{os.getpid()}.service", record["spec"]["console"] + extra, [terminal])
+    # With --pty the console's output passes through systemd-run's own memory.
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     os.execv(args[0], args)
 
 
