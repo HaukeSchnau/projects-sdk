@@ -185,8 +185,9 @@ everything, including the running service, because Alchemy then never deletes.
 
 Every service runs as a `DynamicUser` with the stable name `fleet-<name>`, which is also its
 PostgreSQL role, so peer authentication works. The template unit hardens it: `ProtectSystem` is
-strict, the service has no state directory, it never swaps (`MemorySwapMax=0`), and it may bind
-only its own port. `prepare` and the console bind none.
+strict, the service has no state directory, it never swaps (`MemorySwapMax=0`), it writes no core dump
+(`LimitCORE=0`), and it may bind only its own port. `prepare` and the console run the same way, but
+bind none.
 
 Only a service's own role may connect to its database: the controller revokes `CONNECT` and
 `TEMPORARY` from `PUBLIC`. Each role may hold the connections its spec asks for in
