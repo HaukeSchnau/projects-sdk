@@ -21,6 +21,8 @@ let
   hardening = {
     DynamicUser = true;
     CapabilityBoundingSet = "";
+    # A core dump would hold what the process had in memory: secrets and rows of its database.
+    LimitCORE = 0;
     LockPersonality = true;
     MemorySwapMax = 0;
     NoNewPrivileges = true;
@@ -373,6 +375,8 @@ in
             RestartSec = "5s";
             # Its state, credentials and operator socket are root's alone.
             UMask = "0077";
+            # It opens secrets and dumps the databases it drops.
+            LimitCORE = 0;
           };
         };
 
@@ -394,6 +398,7 @@ in
             User = "postgres";
             Nice = 10;
             IOSchedulingClass = "idle";
+            LimitCORE = 0;
           };
           script = ''
             failed=0
