@@ -11,7 +11,7 @@
     "test": "vp test run"
   },
   "devDependencies": {
-    "@effect/tsgo": "^0.80.0",
+    "@effect/tsgo": "^0.81.1",
     "@schnau/tsconfig": "workspace:*",
     "@types/bun": "^1.4.5",
     "tsrs": "7.1.0",
